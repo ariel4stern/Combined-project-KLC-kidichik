@@ -1,0 +1,223 @@
+{
+  "version": 1,
+  "rows": [
+    {
+      "year": 2026,
+      "month": 12,
+      "day": 21,
+      "week_day": "Monday",
+      "counting_table": {
+        "stores": [
+          {
+            "store_number": 1,
+            "cartoons_count": 9,
+            "bags_count": 9,
+            "note": ""
+          },
+          {
+            "store_number": 17,
+            "cartoons_count": 9,
+            "bags_count": 9,
+            "note": ""
+          },
+          {
+            "store_number": 21,
+            "cartoons_count": 9,
+            "bags_count": 9,
+            "note": ""
+          },
+          {
+            "store_number": 22,
+            "cartoons_count": 9,
+            "bags_count": 9,
+            "note": ""
+          },
+          {
+            "store_number": 24,
+            "cartoons_count": 9,
+            "bags_count": 9,
+            "note": ""
+          },
+          {
+            "store_number": 25,
+            "cartoons_count": 9,
+            "bags_count": 9,
+            "note": ""
+          },
+          {
+            "store_number": 26,
+            "cartoons_count": 9,
+            "bags_count": 9,
+            "note": ""
+          },
+          {
+            "store_number": 34,
+            "cartoons_count": 9,
+            "bags_count": 9,
+            "note": ""
+          },
+          {
+            "store_number": 39,
+            "cartoons_count": 9,
+            "bags_count": 9,
+            "note": ""
+          },
+          {
+            "store_number": 710,
+            "cartoons_count": 9,
+            "bags_count": 9,
+            "note": ""
+          }
+        ]
+      }
+    },
+    {
+      "year": 2026,
+      "month": 12,
+      "day": 23,
+      "week_day": "Wednesday",
+      "counting_table": {
+        "stores": [
+          {
+            "store_number": 3,
+            "cartoons_count": 9,
+            "bags_count": 9,
+            "note": ""
+          },
+          {
+            "store_number": 5,
+            "cartoons_count": 9,
+            "bags_count": 9,
+            "note": ""
+          },
+          {
+            "store_number": 10,
+            "cartoons_count": 9,
+            "bags_count": 9,
+            "note": ""
+          },
+          {
+            "store_number": 13,
+            "cartoons_count": 9,
+            "bags_count": 9,
+            "note": ""
+          },
+          {
+            "store_number": 18,
+            "cartoons_count": 9,
+            "bags_count": 9,
+            "note": ""
+          },
+          {
+            "store_number": 20,
+            "cartoons_count": 9,
+            "bags_count": 9,
+            "note": ""
+          },
+          {
+            "store_number": 22,
+            "cartoons_count": 9,
+            "bags_count": 9,
+            "note": ""
+          },
+          {
+            "store_number": 23,
+            "cartoons_count": 9,
+            "bags_count": 9,
+            "note": ""
+          },
+          {
+            "store_number": 26,
+            "cartoons_count": 9,
+            "bags_count": 6,
+            "note": ""
+          },
+          {
+            "store_number": 27,
+            "cartoons_count": 9,
+            "bags_count": 9,
+            "note": ""
+          },
+          {
+            "store_number": 30,
+            "cartoons_count": 9,
+            "bags_count": 9,
+            "note": ""
+          },
+          {
+            "store_number": 31,
+            "cartoons_count": 9,
+            "bags_count": 9,
+            "note": ""
+          },
+          {
+            "store_number": 32,
+            "cartoons_count": 9,
+            "bags_count": 9,
+            "note": ""
+          },
+          {
+            "store_number": 33,
+            "cartoons_count": 9,
+            "bags_count": 9,
+            "note": ""
+          },
+          {
+            "store_number": 36,
+            "cartoons_count": 9,
+            "bags_count": 9,
+            "note": ""
+          },
+          {
+            "store_number": 37,
+            "cartoons_count": 9,
+            "bags_count": 9,
+            "note": ""
+          },
+          {
+            "store_number": 44,
+            "cartoons_count": 9,
+            "bags_count": 9,
+            "note": ""
+          },
+          {
+            "store_number": 701,
+            "cartoons_count": 9,
+            "bags_count": 9,
+            "note": ""
+          },
+          {
+            "store_number": 703,
+            "cartoons_count": 9,
+            "bags_count": 9,
+            "note": ""
+          },
+          {
+            "store_number": 706,
+            "cartoons_count": 9,
+            "bags_count": 9,
+            "note": ""
+          },
+          {
+            "store_number": 707,
+            "cartoons_count": 9,
+            "bags_count": 9,
+            "note": ""
+          },
+          {
+            "store_number": 709,
+            "cartoons_count": 9,
+            "bags_count": 9,
+            "note": ""
+          },
+          {
+            "store_number": 710,
+            "cartoons_count": 9,
+            "bags_count": 9,
+            "note": ""
+          }
+        ]
+      }
+    }
+  ]
+}

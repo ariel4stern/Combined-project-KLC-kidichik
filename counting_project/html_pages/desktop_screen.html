@@ -1,0 +1,1567 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Admin Dashboard - לוח ניהול</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body class="desktop">
+<header class="d-header">
+    <h1>Admin Dashboard - לוח ניהול</h1>
+    <div class="today" id="todayLine"></div>
+</header>
+
+<div class="d-body">
+    <!-- one bookmark bar on the right: its buttons are replaced when a bookmark is opened, and a back button returns to the previous buttons -->
+    <nav class="bookmarks level-0" id="col0"></nav>
+    <section class="d-content" id="content"></section>
+</div>
+
+<script src="common.js"></script>
+<script>
+'use strict';
+
+/* ===================================================================== state + helpers */
+const DAYS = [
+    {value: 'sunday', label: 'ראשון'}, {value: 'monday', label: 'שני'}, {value: 'tuesday', label: 'שלישי'},
+    {value: 'wednesday', label: 'רביעי'}, {value: 'thursday', label: 'חמישי'}, {value: 'friday', label: 'שישי'},
+    {value: 'saturday', label: 'שבת'},
+];
+const $ = id => document.getElementById(id);
+const appState = {day: 'sunday', day_he: '', date: '', reallocation_enabled: false};
+const nav = {level: 0, l1: null, l2: null};      /* level 0: main bookmark, 1: the menu buttons, 2: the buttons of one menu item */
+let activeWizard = null;
+let pollTimer = null;
+let notice = null;
+let reallocationStateKnown = false;
+let allocationInProgress = false;
+
+const dayOptions = (selected = '') => DAYS.map(d =>
+    `<option value="${d.value}" ${d.value === selected ? 'selected' : ''}>${d.label}</option>`).join('');
+
+const storeNumberOptions = (numbers, selected = '') => numbers.map(number =>
+    `<option value="${escapeHtml(number)}" ${String(number) === String(selected) ? 'selected' : ''}>${escapeHtml(number)}</option>`).join('');
+
+const existingStoreOptions = (stores, selected = []) => {
+    const selectedNumbers = new Set(selected.map(String));
+    return stores.map(store =>
+        `<label class="multi-item"><input type="checkbox" class="lStore" value="${escapeHtml(store.stores_numbers)}" ${selectedNumbers.has(String(store.stores_numbers)) ? 'checked' : ''}>
+            <span>${escapeHtml(store.stores_numbers)} - ${escapeHtml(store.stores_names)}</span></label>`).join('');
+};
+
+async function loadStoreOptions(day = '') {
+    const query = day ? '?day=' + encodeURIComponent(day) : '';
+    return await api('/api/admin/store-options' + query);
+}
+
+function driverOptions(drivers, {empty = null, selected = null} = {}) {
+    const head = empty !== null ? `<option value="">${escapeHtml(empty)}</option>` : '';
+    return head + drivers.map(d =>
+        `<option value="${d.driver_id}" ${String(d.driver_id) === String(selected) ? 'selected' : ''}>${escapeHtml(d.driver_name)} (${d.driver_id})</option>`).join('');
+}
+
+async function loadDrivers() {
+    const r = await api('/api/admin/drivers');
+    return r.ok ? r.drivers : [];
+}
+
+async function loadState() {
+    reallocationStateKnown = false;
+    appState.reallocation_enabled = false;
+    updateReallocationBookmark();
+    const r = await api('/api/admin/state');
+    if (r.ok) {
+        Object.assign(appState, r);
+    }
+    reallocationStateKnown = !!r.ok;
+    appState.reallocation_enabled = !!(r.ok && r.reallocation_enabled);
+    updateReallocationBookmark();
+    return r;
+}
+
+function updateClock() {
+    const now = new Date();
+    const time = now.toLocaleTimeString('he-IL', {hour: '2-digit', minute: '2-digit', second: '2-digit'});
+    $('todayLine').textContent = `היום: יום ${DAYS[now.getDay()].label}, ${now.toLocaleDateString('he-IL')} ${time}`;
+}
+
+function updateReallocationBookmark() {
+    const button = $('col0').querySelector('button[data-id="realloc"]');
+    if (!button) return;
+    const disabled = !reallocationStateKnown || !appState.reallocation_enabled || allocationInProgress;
+    button.disabled = disabled;
+    button.setAttribute('aria-disabled', String(disabled));
+    button.title = !reallocationStateKnown ? 'מצב החלוקה אינו ידוע כרגע.'
+        : allocationInProgress ? 'החלוקה מחדש מתבצעת.'
+            : !appState.reallocation_enabled ? 'ניתן לחלק מחדש רק לאחר שינוי בספירה או כשאין ספירה להיום.' : '';
+}
+
+function startPolling(fn) {
+    stopPolling();
+    pollTimer = setInterval(() => { if (!document.hidden) fn(); }, 15000);
+}
+function stopPolling() {
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = null;
+}
+
+/* enables a button only while validate() returns true; re-checks on every input */
+function bindValidation(root, button, validate) {
+    const check = () => { button.disabled = !validate(); };
+    root.querySelectorAll('input, select, textarea').forEach(el => {
+        el.addEventListener('input', check);
+        el.addEventListener('change', check);
+    });
+    check();
+    return check;
+}
+
+const val = id => $(id).value.trim();
+const filled = (...ids) => ids.every(id => val(id) !== '');
+const isInt = text => /^\d+$/.test(String(text).trim());
+
+function panel(html) { return `<div class="panel">${html}</div>`; }
+function hintBox(text) { return `<div class="hint-box">${text}</div>`; }
+function msgBox(id = 'msg') { return `<div id="${id}" class="message"></div>`; }
+const wizardActions = (nextButton, stayButton = '') => `<div class="wizard-actions">
+    <div class="wizard-forward-actions">${nextButton}
+        <button type="button" class="wizard-cancel" id="wzBack">חזור למסך פעולות ראשי</button></div>
+    ${stayButton}</div>`;
+
+/* ===================================================================== menu definition */
+const MENU = [
+    {
+        id: 'prep', label: 'קדם תהליך ספירה',
+        intro: 'פעולות הכנה לפני ספירה יומית: רענון טבלאות, איפוס, שיוך נקודות לנהגים וסימון נהגים.',
+        children: [
+            {id: 'prepAll', label: 'הכנה מלאה: רענון, אתחול ואיפוס', view: viewPrepAll},
+            {id: 'refresh', label: 'רענון טבלאות בסיס', view: viewRefresh},
+            {id: 'resetCount', label: 'אתחול הספירה היומית', view: viewResetCounting},
+            {id: 'resetDrivers', label: 'איפוס כמויות נהגים והפיכתם לזמינים', view: viewResetDrivers},
+            {id: 'assign', label: 'שיוך נקודות לנהגים', view: viewAssign},
+            {id: 'counting', label: 'טבלת הספירה היומית', view: viewCounting},
+            {id: 'unavail', label: 'סמן נהגים כלא זמינים', view: viewUnavailable},
+        ],
+    },
+    {
+        id: 'merged', label: 'טבלת החלוקה לאחר חלוקה ראשונית', base: mergedBase,
+        children: [
+            {id: 'excel', label: 'הורדה כאקסל', view: viewExcel},
+            {id: 'updateCount', label: 'עדכון כמות חנות', view: viewUpdateCount},
+            {id: 'realloc', label: 'חלוקה סחורה לנהגים מחדש', view: viewRealloc},
+            {id: 'saveStorage', label: 'שמור ספירה יומית לאחסון', view: viewSaveStorage},
+            {id: 'change', label: 'שנה נהג\\הערה', view: viewChange},
+            {id: 'refreshMerged', label: 'רענון טבלה חלוקה', view: viewRefreshMerged},
+        ],
+    },
+    {
+        id: 'db', label: 'פעולות בבסיס הנתונים',
+        intro: 'בחר פעולה. בכל תהליך של כמה צעדים אפשר לחזור אחורה, והשינויים שבוצעו יבוטלו.',
+        children: [
+            {id: 'newStore', label: 'הכנסת חנות חדשה', view: wizardStore},
+            {id: 'newDriver', label: 'הכנסת נהג חדש', view: wizardDriver},
+            {id: 'line', label: 'שינוי קו חלוקה', view: wizardLine},
+            {id: 'countView', label: 'צפייה בטבלאות ספירה', view: viewCountStorage},
+            {id: 'extra', label: 'פעולות נוספות', view: viewExtra},
+        ],
+    },
+];
+
+/* ===================================================================== navigation */
+async function confirmLeave() {
+    if (activeWizard && activeWizard.actionInProgress) {
+        activeWizard.msg({ok: false, message: 'השמירה מתבצעת כעת. יש להמתין לסיומה לפני היציאה.'});
+        return false;
+    }
+    if (!activeWizard || !activeWizard.pending()) {
+        activeWizard = null;
+        return true;
+    }
+    if (!confirm('התהליך לא הושלם. יציאה תבטל את כל השינויים שבוצעו בו. להמשיך?')) return false;
+    notice = await activeWizard.rollback();
+    if (!notice.ok) {
+        activeWizard.msg(notice);
+        return false;
+    }
+    activeWizard = null;
+    return true;
+}
+
+function flushNotice(host) {
+    if (!notice) return;
+    host.insertAdjacentHTML('afterbegin', '<div id="noticeBox" class="message"></div>');
+    showResult('noticeBox', notice);
+    notice = null;
+}
+
+/* the single bookmark bar. level 1: back (to the main screen) + the menu buttons.
+   level 2: back (to the menu buttons) + the buttons of the chosen menu item.
+   The main bookmark 'Counting Maintenance' is on the main screen of the full project. */
+function renderCols() {
+    const bar = $('col0');
+    const backButton = hint => `<button class="bookmark back" id="backBtn">→ חזרה<small>${escapeHtml(hint)}</small></button>`;
+    bar.className = 'bookmarks level-' + nav.level;
+    if (nav.level === 1) {
+        bar.innerHTML = backButton('למסך הראשי') + MENU.map(m =>
+            `<button class="bookmark ${nav.l1 === m ? 'active' : ''}" data-id="${m.id}">${escapeHtml(m.label)}</button>`).join('');
+        bar.querySelectorAll('button[data-id]').forEach(b => b.onclick = () => selectL1(MENU.find(m => m.id === b.dataset.id)));
+    } else {
+        bar.innerHTML = backButton('לסימניות הראשיות') + `<div class="bar-title">${escapeHtml(nav.l1.label)}</div>` + nav.l1.children.map(c =>
+            `<button class="bookmark ${nav.l2 === c ? 'active' : ''}" data-id="${c.id}">${escapeHtml(c.label)}</button>`).join('');
+        bar.querySelectorAll('button[data-id]').forEach(b => b.onclick = () => selectL2(nav.l1.children.find(c => c.id === b.dataset.id)));
+        updateReallocationBookmark();
+    }
+    $('backBtn').onclick = goBack;
+}
+
+const chooseActionPanel = () => panel('<h3>בחר פעולה</h3><p>בחר אחת מהפעולות בסרגל הסימניות בצד ימין. לחיצה על חזרה מחזירה לסרגל הקודם.</p>');
+
+/* opens the menu buttons inside the same bar */
+function openMenu() {
+    nav.level = 1;
+    nav.l1 = nav.l2 = null;
+    renderCols();
+    $('content').innerHTML = chooseActionPanel();
+    flushNotice($('content'));
+}
+
+/* the back button: returns to the previous buttons of the bar */
+async function goBack() {
+    if (!(await confirmLeave())) return;
+    stopPolling();
+    nav.l2 = null;
+    if (nav.level === 2) {
+        nav.level = 1;
+        nav.l1 = null;
+        renderCols();
+        $('content').innerHTML = chooseActionPanel();
+    } else {
+        location.assign('/');
+        return;
+    }
+    flushNotice($('content'));
+}
+
+async function selectL1(item) {
+    if (!(await confirmLeave())) return;
+    stopPolling();
+    nav.l1 = item;
+    nav.l2 = null;
+    nav.level = item.children ? 2 : 1;
+    renderCols();
+    const host = $('content');
+    host.innerHTML = '';
+    if (item.base) item.base(host);
+    else if (item.children) host.innerHTML = panel(`<h3>${escapeHtml(item.label)}</h3>${hintBox(item.intro || '')}<p>בחר פעולה מהסרגל בצד ימין.</p>`);
+    else item.view(host);
+    flushNotice(host);
+}
+
+async function selectL2(sub) {
+    if (!(await confirmLeave())) return;
+    if (!nav.l1.base) stopPolling();
+    nav.l2 = sub;
+    renderCols();
+    let host = $('content');
+    if (nav.l1.base) host = $('subPanel');
+    host.innerHTML = '';
+    sub.view(host);
+    flushNotice(host);
+}
+
+/* returns to the "פעולות בבסיס הנתונים" screen with an info message about the last action */
+function goDbHome(result) {
+    activeWizard = null;
+    nav.l2 = null;
+    renderCols();
+    const host = $('content');
+    host.innerHTML = panel(`<h3>${escapeHtml(nav.l1.label)}</h3>${hintBox(nav.l1.intro)}<p>בחר פעולה מהסרגל בצד ימין.</p>`);
+    host.insertAdjacentHTML('afterbegin', '<div id="homeMsg" class="message"></div>');
+    if (result) showResult('homeMsg', result);
+}
+
+/* ===================================================================== "קדם תהליך ספירה" */
+/* a floating message (success / failure) that disappears by itself */
+function showToast(result) {
+    const el = document.createElement('div');
+    el.className = 'toast ' + (result.ok ? 'ok' : (result.info ? 'info' : 'error'));
+    el.textContent = result.message;
+    el.onclick = () => el.remove();
+    document.body.appendChild(el);
+    setTimeout(() => el.remove(), 7000);
+}
+
+/* a bookmark with a single action and no input: the click runs the action by itself and reports the result.
+   confirmText (destructive actions only) is asked once before the action starts */
+async function runAutoAction(host, {title, hint, confirmText, run}) {
+    host.innerHTML = panel(`<h3>${title}</h3>${hint ? hintBox(hint) : ''}${msgBox()}
+        <div class="auto-status"><span class="spinner"></span> מבצע את הפעולה...</div>`);
+    const msg = host.querySelector('.message'), status = host.querySelector('.auto-status');
+    if (confirmText && !confirm(confirmText)) {
+        status.remove();
+        showMessage(msg, 'info', 'הפעולה בוטלה ולא בוצעו שינויים.');
+        return null;
+    }
+    let r;
+    try {
+        r = await run();
+    } catch (e) {
+        r = {ok: false, message: 'אירעה שגיאה בלתי צפויה בביצוע הפעולה.'};
+    }
+    status.remove();
+    showMessage(msg, r.ok ? 'ok' : 'error', r.message);
+    showToast(r);
+    return r;
+}
+
+function simpleActionView(host, {title, hint, confirmText, url, after = null}) {
+    return runAutoAction(host, {title, hint, confirmText, run: async () => {
+        const r = await api(url, 'POST', {});
+        if (r.ok && after) after(r);
+        return r;
+    }});
+}
+
+/* the first three actions of this bookmark bar in one click */
+function viewPrepAll(host) {
+    const steps = [
+        ['רענון טבלאות בסיס', '/api/admin/refresh-base'],
+        ['אתחול הספירה היומית', '/api/admin/reset-counting'],
+        ['איפוס כמויות נהגים והפיכתם לזמינים', '/api/admin/reset-drivers'],
+    ];
+    return runAutoAction(host, {
+        title: 'הכנה מלאה לפני ספירה',
+        hint: 'הסימנייה מריצה ברצף: רענון טבלאות בסיס, אתחול הספירה היומית ואיפוס כמויות נהגים והפיכתם לזמינים. אם צעד נכשל, התהליך נעצר ומוצגת הודעה.',
+        confirmText: 'הטבלה הראשית וטבלת החנויות ללא נהג יבנו מחדש, נתוני הספירה של היום יימחקו וכמויות הנהגים יתאפסו. להמשיך?',
+        run: async () => {
+            const done = [];
+            for (const [name, url] of steps) {
+                const r = await api(url, 'POST', {});
+                if (!r.ok) {
+                    return {ok: false, message: `הצעד '${name}' נכשל: ${r.message} ` +
+                        (done.length ? `(הצעדים שהושלמו לפני כן: ${done.join(', ')}).` : '(אף צעד לא הושלם).')};
+                }
+                done.push(name);
+            }
+            return {ok: true, message: 'שלושת הצעדים בוצעו בהצלחה: ' + done.join(', ') + '.'};
+        },
+    });
+}
+
+function viewRefresh(host) {
+    simpleActionView(host, {
+        title: 'רענון טבלאות בסיס',
+        hint: 'הכפתור בונה מחדש את הטבלה הראשית של היום לפי קו החלוקה של היום, ומאפס את טבלת החנויות ללא נהג. כל הכמויות שנספרו בטבלאות האלו יימחקו.',
+        button: 'רענן טבלאות בסיס',
+        confirmText: 'הטבלה הראשית וטבלת החנויות ללא נהג יימחקו ויבנו מחדש. להמשיך?',
+        url: '/api/admin/refresh-base', danger: true,
+    });
+}
+
+function viewResetCounting(host) {
+    simpleActionView(host, {
+        title: 'אתחול הספירה היומית',
+        hint: 'הכפתור מוחק את כל נתוני הספירה של היום כדי להתחיל ספירה חדשה.',
+        button: 'אתחל את הספירה היומית',
+        confirmText: 'כל נתוני הספירה של היום יימחקו. להמשיך?',
+        url: '/api/admin/reset-counting', danger: true,
+    });
+}
+
+function viewResetDrivers(host) {
+    simpleActionView(host, {
+        title: 'איפוס כמויות נהגים והפיכתם לזמינים',
+        hint: 'הכפתור מאפס את כמות הקרטונים של כל הנהגים ומסמן את כולם כזמינים. אחר כך אפשר לסמן נהגים כלא זמינים בכפתור "סמן נהגים כלא זמינים".',
+        button: 'אפס כמויות והפוך נהגים לזמינים',
+        confirmText: 'כמות הקרטונים של כל הנהגים תתאפס וכולם יסומנו כזמינים. להמשיך?',
+        url: '/api/admin/reset-drivers',
+    });
+}
+
+async function viewAssign(host) {
+    host.innerHTML = panel(`<h3>שיוך נקודות לנהגים</h3>
+        ${hintBox('בחר חנות מהרשימה הראשונה (מוצג לצידה הנהג המשויך אליה היום), בחר נהג חדש ברשימה השנייה ולחץ "אשר". השינוי חל על היום בלבד.')}
+        ${msgBox()}<div id="assignBody"><span class="spinner"></span> טוען...</div>`);
+    const r = await api('/api/admin/point-assignments');
+    if (!r.ok) {
+        $('assignBody').innerHTML = '';
+        showResult('msg', r);
+        return;
+    }
+    const storeOptions = r.rows.map(s =>
+        `<option value="${s.store_number}">${s.store_number} - ${escapeHtml(s.store_name)}  ←  ${s.driver_name ? escapeHtml(s.driver_name) + ' (' + s.driver_id + ')' : 'ללא נהג משויך'}</option>`).join('');
+    $('assignBody').innerHTML = `
+        <div class="form-grid">
+            <div class="field"><label>חנויות ונהג משויך</label>
+                <select id="aStore"><option value="">בחר חנות...</option>${storeOptions}</select></div>
+            <div class="field"><label>נהג חדש</label>
+                <select id="aDriver">${driverOptions(r.drivers, {empty: 'בחר נהג...'})}</select></div>
+        </div>
+        <div class="row-buttons"><button id="aConfirm">אשר</button></div>`;
+    bindValidation($('assignBody'), $('aConfirm'), () => filled('aStore', 'aDriver'));
+    $('aConfirm').onclick = async () => {
+        const res = await withBusy($('aConfirm'), () => api('/api/admin/assign-point', 'POST',
+            {point: val('aStore'), driver_id: val('aDriver')}));
+        showResult('msg', res);
+        if (res.ok) viewAssign(host).then(() => showResult('msg', res));
+    };
+}
+
+async function viewCounting(host) {
+    host.innerHTML = panel(`<h3>טבלת הספירה היומית</h3>
+        ${hintBox('מוצגת הספירה של היום. הטבלה מתרעננת אוטומטית כל 15 שניות.')}
+        <div id="countStats"></div>${msgBox()}<div id="countTable"></div>
+        <div class="row-buttons"><button class="secondary" id="countRefresh">רענן עכשיו</button></div>`);
+    const load = async (show) => {
+        const r = await api('/api/admin/counting');
+        if (!$('countTable')) return;
+        $('countStats').innerHTML = `<div class="stat-line">
+            <div class="stat"><span>סך קרטונים</span><strong>${r.cartoons || 0}</strong></div>
+            <div class="stat"><span>סך שקים</span><strong>${r.bags || 0}</strong></div>
+            <div class="stat"><span>סך קרטונים + שקים</span><strong>${r.total || 0}</strong></div></div>`;
+        renderTable('countTable', r.rows || [], {
+            columns: ['store_number', 'store_name', 'cartoons_count', 'bags_count', 'note'],
+            empty: 'אין עדיין נתוני ספירה להיום.',
+        });
+        if (show || !r.ok) showResult('msg', r.ok ? {ok: true, message: ''} : {ok: false, message: r.message});
+    };
+    $('countRefresh').onclick = () => withBusy($('countRefresh'), () => load(false));
+    await load(true);
+    startPolling(() => load(false));
+}
+
+async function viewUnavailable(host) {
+    host.innerHTML = panel(`<h3>סמן נהגים כלא זמינים</h3>
+        ${hintBox('סמן ב-V את הנהגים שלא זמינים היום (אפשר יותר מאחד) ולחץ על הכפתור. נהגים לא זמינים לא יקבלו חנויות בחלוקה.')}
+        ${msgBox()}<div id="unBody"><span class="spinner"></span> טוען...</div>`);
+    const r = await api('/api/admin/drivers-status');
+    if (!r.ok || !r.rows.length) {
+        $('unBody').innerHTML = '';
+        showMessage('msg', 'info', r.ok ? 'אין נהגים בטבלה.' : r.message);
+        return;
+    }
+    $('unBody').innerHTML = `<div class="multi-list">${r.rows.map(d => `
+        <label class="multi-item"><input type="checkbox" value="${d.driver_id}">
+            <span>${escapeHtml(d.driver_name)} (מספר ${d.driver_id}) - ${escapeHtml(formatValue(d.driver_status))}</span></label>`).join('')}</div>
+        <div class="row-buttons"><button id="unBtn">סמן את הנהגים שנבחרו כלא זמינים</button></div>`;
+    const check = bindValidation($('unBody'), $('unBtn'), () => $('unBody').querySelectorAll('input:checked').length > 0);
+    $('unBtn').onclick = async () => {
+        const ids = [...$('unBody').querySelectorAll('input:checked')].map(i => i.value);
+        const res = await withBusy($('unBtn'), () => api('/api/admin/mark-unavailable', 'POST', {driver_ids: ids}));
+        showResult('msg', res);
+        if (res.ok) viewUnavailable(host).then(() => showResult('msg', res));
+    };
+}
+
+/* ===================================================================== "טבלת החלוקה לאחר חלוקה ראשונית" */
+function mergedBase(host) {
+    host.innerHTML = panel(`<h3>טבלת החלוקה לאחר חלוקה ראשונית</h3>
+        ${hintBox('כל החנויות של היום עם הכמויות והנהג. שורה עם "ללא נהג" היא חנות שלא שויכה לנהג. הטבלה מתרעננת אוטומטית כל 15 שניות. בחר פעולה מהסימניות משמאל.')}
+        ${msgBox('mergedMsg')}<div id="mergedDriverSummary"></div><div id="mergedTable"></div>` ) + '<div id="subPanel"></div>';
+    refreshMerged(true);
+    refreshReallocationEligibility();
+    startPolling(() => {
+        refreshMerged(false);
+        refreshReallocationEligibility();
+    });
+}
+
+function renderMerged(rows) {
+    if (!$('mergedTable')) return;
+    renderDriverSummary(rows);
+    renderTable('mergedTable', rows, {
+        columns: ['source', 'store_number', 'store_name', 'cartoons_count', 'bags_count', 'store_count', 'driver_name', 'driver_id', 'note'],
+        empty: 'טבלת החלוקה ריקה כרגע.',
+    });
+}
+
+function renderDriverSummary(rows) {
+    const summary = $('mergedDriverSummary');
+    if (!summary) return;
+    const drivers = new Map();
+    (rows || []).forEach(row => {
+        const driverId = String(row.driver_id || '').trim();
+        if (!driverId) return;
+        const driver = drivers.get(driverId) || {
+            id: driverId,
+            name: String(row.driver_name || '').trim() || `נהג מספר ${driverId}`,
+            cartoons: 0,
+            bags: 0,
+        };
+        const cartoons = Number(row.cartoons_count);
+        const bags = Number(row.bags_count);
+        driver.cartoons += Number.isFinite(cartoons) ? cartoons : 0;
+        driver.bags += Number.isFinite(bags) ? bags : 0;
+        drivers.set(driverId, driver);
+    });
+    const quantity = value => value.toLocaleString('he-IL');
+    const driverList = [...drivers.values()];
+    const totalCartoons = driverList.reduce((total, driver) => total + driver.cartoons, 0);
+    const totalBags = driverList.reduce((total, driver) => total + driver.bags, 0);
+    const driverCards = driverList.map(driver => `
+        <div class="stat driver-stat"><strong>${escapeHtml(driver.name)} (מספר ${escapeHtml(driver.id)})</strong>
+            <span>כמות קרטונים: ${quantity(driver.cartoons)}</span>
+            <span>כמות שקים: ${quantity(driver.bags)}</span>
+            <span>סך הכול קרטונים ושקים: ${quantity(driver.cartoons + driver.bags)}</span></div>`).join('');
+    summary.innerHTML = `${driverList.length ? '' : '<div class="empty-state">אין נהגים עם חלוקה להצגה.</div>'}
+        <div class="stat-line">${driverCards}
+            <div class="stat driver-stat"><strong>סיכום כולל לכל הנהגים</strong>
+                <span>כמות קרטונים: ${quantity(totalCartoons)}</span>
+                <span>כמות שקים: ${quantity(totalBags)}</span>
+                <span>סך הכול קרטונים ושקים: ${quantity(totalCartoons + totalBags)}</span></div></div>`;
+}
+
+async function refreshMerged(showMsg) {
+    const r = await api('/api/admin/merged');
+    renderMerged(r.rows || []);
+    if ($('mergedMsg') && (showMsg || !r.ok)) showResult('mergedMsg', r);
+    return r;
+}
+
+async function refreshReallocationEligibility() {
+    return loadState();
+}
+
+function viewExcel(host) {
+    return runAutoAction(host, {
+        title: 'הורדה כאקסל',
+        hint: 'יוצר קובץ אקסל מטבלת החלוקה של היום (מקובץ לפי נהגים, עם סיכומים) ומוריד אותו למחשב.',
+        run: async () => {
+            const r = await api('/api/admin/export-excel', 'POST', {});
+            if (r.ok) {
+                const a = document.createElement('a');
+                a.href = 'api/admin/download/' + encodeURIComponent(r.file);
+                a.download = r.file;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+            }
+            return r;
+        },
+    });
+}
+
+async function viewUpdateCount(host) {
+    host.innerHTML = panel(`<h3>עדכון כמות חנות</h3>
+        ${hintBox('בחר חנות מהספירה של היום ומלא את הכמות החדשה של קרטונים ו/או שקים (או הערה). אחרי העדכון טבלאות הבסיס מתרעננות, ואז אפשר ללחוץ על "חלוקה סחורה לנהגים מחדש".')}
+        ${msgBox()}<div id="ucBody"><span class="spinner"></span> טוען...</div>`);
+    const r = await api('/api/admin/counting');
+    if (!r.ok || !r.rows.length) {
+        $('ucBody').innerHTML = '';
+        showMessage('msg', 'info', 'אין נתוני ספירה להיום, לכן אין מה לעדכן.');
+        return;
+    }
+    $('ucBody').innerHTML = `
+        <div class="form-grid">
+            <div class="field"><label>חנות</label><select id="ucStore"><option value="">בחר חנות...</option>
+                ${r.rows.map(s => `<option value="${s.store_number}">${s.store_number} - ${escapeHtml(s.store_name)} (קרטונים ${s.cartoons_count}, שקים ${s.bags_count})</option>`).join('')}</select></div>
+            <div class="field"><label>כמות קרטונים חדשה</label><input id="ucC" inputmode="numeric" placeholder="מספר שלם"></div>
+            <div class="field"><label>כמות שקים חדשה</label><input id="ucB" inputmode="numeric" placeholder="מספר שלם"></div>
+            <div class="field"><label>הערה</label><input id="ucN" placeholder="לא חובה"></div>
+        </div>
+        <div class="row-buttons"><button id="ucBtn">אשר עדכון</button></div>`;
+    bindValidation($('ucBody'), $('ucBtn'), () => {
+        const c = val('ucC'), b = val('ucB'), n = val('ucN');
+        return val('ucStore') !== '' && (c || b || n) && (c === '' || isInt(c)) && (b === '' || isInt(b));
+    });
+    $('ucBtn').onclick = async () => {
+        const res = await withBusy($('ucBtn'), () => api('/api/admin/update-store-count', 'POST', {
+            store_number: val('ucStore'), cartoons_count: val('ucC'), bags_count: val('ucB'), note: val('ucN')}));
+        await viewUpdateCount(host);
+        showResult('msg', res);
+        refreshMerged(false);
+        await refreshReallocationEligibility();
+    };
+}
+
+async function viewRealloc(host) {
+    const state = await loadState();
+    const title = 'חלוקה סחורה לנהגים מחדש';
+    const hint = 'מבצע שוב את חלוקת הסחורה לנהגים. ניתן לחלק מחדש כאשר טבלת הספירה השתנתה מאז החלוקה האחרונה, או כשאין ספירה להיום.';
+    if (!state.ok) {
+        host.innerHTML = panel(`<h3>${title}</h3>${hintBox(hint)}${msgBox()}`);
+        showResult('msg', state);
+        return;
+    }
+    if (!state.reallocation_enabled) {
+        host.innerHTML = panel(`<h3>${title}</h3>${hintBox(hint)}${msgBox()}`);
+        const locked = {ok: false, info: true, message: 'לא ניתן לחלק מחדש: טבלת הספירה לא השתנתה מאז החלוקה האחרונה.'};
+        showMessage(host.querySelector('.message'), 'info', locked.message);
+        showToast(locked);
+        return;
+    }
+    return runAutoAction(host, {
+        title, hint,
+        confirmText: 'הסחורה תחולק לנהגים מחדש לפי הספירה הנוכחית. להמשיך?',
+        run: async () => {
+            allocationInProgress = true;
+            updateReallocationBookmark();
+            try {
+                const r = await api('/api/admin/reallocate', 'POST', {});
+                if (r.ok) {
+                    renderMerged(r.rows || []);
+                }
+                return r;
+            } finally {
+                allocationInProgress = false;
+                await refreshReallocationEligibility();
+            }
+        },
+    });
+}
+
+async function viewSaveStorage(host) {
+    const today = new Date();
+    const iso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    host.innerHTML = panel(`<h3>שמור ספירה יומית לאחסון</h3>
+        ${hintBox('קודם נמחקת הספירה השמורה בתאריך שבשדה (ברירת המחדל היא היום, גם אם לא הייתה כזו), ואז הספירה היומית הנוכחית נשמרת באחסון. הכפתור פעיל רק כשסך הקרטונים והשקים בספירה היומית גדול מ-2.')}
+        ${msgBox()}<div id="ssState" class="message"></div>
+        <div class="field" style="max-width:280px"><label>תאריך למחיקה לפני השמירה</label><input type="date" id="ssDate" value="${iso}"></div>
+        <div class="row-buttons"><button id="ssBtn" disabled>שמור לאחסון</button>
+            <button class="secondary" id="ssRefresh">בדוק שוב את הספירה</button></div>`);
+    let canSave = false;
+    const update = () => { $('ssBtn').disabled = !(canSave && val('ssDate') !== ''); };
+    const checkState = async () => {
+        const s = await api('/api/admin/save-storage-state');
+        canSave = !!(s.ok && s.can_save);
+        if (!s.ok) showMessage('ssState', 'error', s.message);
+        else if (canSave) showMessage('ssState', 'ok', `סך הקרטונים והשקים בספירה היומית: ${s.total}. אפשר לשמור לאחסון.`);
+        else showMessage('ssState', 'info', `סך הקרטונים והשקים בספירה היומית: ${s.total}. הכפתור נעול עד שהסך יהיה גדול מ-2.`);
+        update();
+    };
+    $('ssDate').addEventListener('input', update);
+    $('ssRefresh').onclick = () => withBusy($('ssRefresh'), checkState);
+    $('ssBtn').onclick = async () => {
+        const [y, m, d] = val('ssDate').split('-').map(Number);
+        const r = await withBusy($('ssBtn'), () => api('/api/admin/save-storage', 'POST', {year: y, month: m, day: d}));
+        showResult('msg', r);
+        checkState();
+    };
+    await checkState();
+}
+
+function viewRefreshMerged(host) {
+    return runAutoAction(host, {
+        title: 'רענון טבלה חלוקה',
+        hint: 'טוען מחדש את טבלת החלוקה שלמעלה מהנתונים העדכניים.',
+        run: async () => {
+            const r = await refreshMerged(false);
+            return r.ok ? {ok: true, message: 'טבלת החלוקה רועננה בהצלחה.'} : r;
+        },
+    });
+}
+
+/* ===================================================================== "שנה נהג\הערה" */
+async function viewChange(host) {
+    const [drivers, storeOptions] = await Promise.all([loadDrivers(), loadStoreOptions()]);
+    host.innerHTML = panel(`<h3>שנה נהג\\הערה</h3>
+        ${hintBox('מלא מספר חנות (חובה), ובנוסף נהג חדש ו/או הערה. אם החנות לא שונתה בטבלה הראשית, המערכת תנסה לשנות אותה בטבלת החנויות ללא נהג ותודיע לך על התוצאה.')}
+        ${msgBox()}
+        <div class="form-grid">
+            <div class="field"><label>מספר חנות (חובה)</label><select id="cStore"><option value="">בחר חנות...</option>${storeNumberOptions(storeOptions.today_store_numbers || [])}</select></div>
+            <div class="field"><label>נהג חדש (לא חובה)</label><select id="cDriver">${driverOptions(drivers, {empty: 'ללא שינוי נהג'})}</select></div>
+            <div class="field"><label>הערה (לא חובה)</label><input id="cNote" placeholder="הערה חדשה"></div>
+        </div>
+        <div class="row-buttons"><button id="cBtn">אשר שינוי</button></div>
+        <h3 style="margin-top:18px">חנויות שלא שויכו לנהג בחלוקה (טבלת החנויות ללא נהג)</h3>
+        <div id="cTwo"></div>`)
+        + panel(`<h3>נהגים</h3><div id="cDrivers"></div>`);
+    if (!storeOptions.ok) showResult('msg', storeOptions);
+    renderTable('cDrivers', drivers, {columns: ['driver_id', 'driver_name']});
+    /* the data of get_output_data_two(), right under the confirm button; reloaded after every activation of the button */
+    const loadTwo = async () => {
+        const r = await api('/api/admin/output-two');
+        if (!$('cTwo')) return;
+        if (!r.ok) {
+            $('cTwo').innerHTML = '<div class="message error">' + escapeHtml(r.message) + '</div>';
+            return;
+        }
+        renderTable('cTwo', r.rows || [], {
+            columns: ['store_number', 'store_name', 'cartoons_count', 'bags_count', 'store_count', 'driver_id', 'driver_name', 'note'],
+            labels: {store_count: 'סה״כ קרטונים ושקים'},
+            empty: 'אין חנויות בטבלת החנויות ללא נהג.'});
+    };
+    loadTwo();
+    bindValidation(host, $('cBtn'), () => isInt(val('cStore')) && (val('cDriver') !== '' || val('cNote') !== ''));
+    $('cBtn').onclick = async () => {
+        const r = await withBusy($('cBtn'), () => api('/api/admin/change-driver-note', 'POST',
+            {store_number: val('cStore'), driver_id: val('cDriver'), note: val('cNote')}));
+        showResult('msg', r);
+        await loadTwo();
+        if (r.ok && $('mergedTable')) refreshMerged(false);
+    };
+}
+
+/* ===================================================================== wizards (each step is undone by "חזור למסך פעולות ראשי") */
+class Wizard {
+    constructor(host, title, stepTitles) {
+        this.host = host;
+        this.title = title;
+        this.stepTitles = stepTitles;
+        this.step = 0;
+        this.log = [];
+        this.ctx = {};
+        this.actionInProgress = false;
+        activeWizard = this;
+    }
+    pending() { return this.log.length > 0; }
+    track(result) { if (result && result.undo) this.log.push(result.undo); }
+    async rollback() {
+        const actions = this.log;
+        const result = await api('/api/admin/db/rollback', 'POST', {actions});
+        this.log = result.remaining || (result.ok ? [] : actions);
+        return result;
+    }
+    draw(message) {
+        this.host.innerHTML = panel(`<h3>${escapeHtml(this.title)}</h3>
+            <div class="steps">${this.stepTitles.map((t, i) =>
+                `<span class="step-dot ${i === this.step ? 'active' : (i < this.step ? 'done' : '')}">${i + 1}. ${escapeHtml(t)}</span>`).join('')}</div>
+            <div id="wzMsg" class="message"></div>
+            <div id="wzBody"></div>`);
+        if (message) showResult('wzMsg', message);
+        Promise.resolve(this.stepRenderers[this.step](this, $('wzBody'))).then(() => {
+            const back = $('wzBack');
+            if (back) back.onclick = () => this.back();
+        });
+    }
+    goto(step, message) { this.step = step; this.draw(message); }
+    msg(result) { showResult('wzMsg', result); }
+    async back() {
+        if (this.actionInProgress) return;
+        if (!this.pending()) {
+            goDbHome({ok: true, message: 'חזרת למסך הפעולות הראשי. לא בוצעו שינויים.'});
+            return;
+        }
+        if (!confirm('כל השינויים שבוצעו בתהליך הזה יבוטלו. לחזור למסך הפעולות הראשי?')) return;
+        const r = await this.run(() => this.rollback(), $('wzBack'));
+        if (!r.ok) { this.msg(r); return; }
+        goDbHome(r);
+    }
+    finish(result) {
+        this.log = [];
+        goDbHome(result);
+    }
+    async run(action, busyButton = null) {
+        if (this.actionInProgress) return;
+        this.actionInProgress = true;
+        try {
+            return busyButton ? await withBusy(busyButton, action) : await action();
+        } finally {
+            this.actionInProgress = false;
+        }
+    }
+    bindAction(button, isComplete, validationError, action, busyButton = button) {
+        button.onclick = async () => {
+            if (this.actionInProgress) return;
+            if (!isComplete()) {
+                this.msg({ok: false, message: validationError()});
+                return;
+            }
+            await this.run(action, busyButton);
+        };
+    }
+    forward(body, button, isComplete, action, validationError) {
+        this.bindAction(button, isComplete, validationError, action, null);
+    }
+}
+
+const FORWARD_HINT = 'אפשר ללחוץ על כפתור האישור בכל עת; אם חסרים פרטים תופיע הודעה ולא תאבדו הערכים שהוזנו. לביטול השינויים וחזרה למסך הראשי יש להשתמש בכפתור האדום.';
+
+/* the "insert point" step is shared by the new-store and new-driver wizards */
+function pointStep(wz, body, {drivers, defaultDriver = '', defaultPoint = '', finalLabel, showDrivers = false, driverRequired = false,
+    storeNumbers = null, storeOptionsError: initialStoreOptionsError = null, dayDependentStores = false, defaultDay = ''}) {
+    let storeOptionsError = initialStoreOptionsError;
+    body.innerHTML = `${hintBox('בחר יום ומספר חנות' + (driverRequired ? ' (הנהג שיצרת בצעד הקודם מופיע כברירת מחדל, והבחירה בנהג היא חובה)' : ' (ואפשר גם נהג)') + '. "אשר ושייך חנות פעם נוספת" שומר את השיוך ומנקה את השדות לשיוך נוסף. ' + FORWARD_HINT)}
+        <div class="form-grid">
+            <div class="field"><label>נהג ${driverRequired ? '(חובה)' : '(לא חובה)'}</label><select id="pDriver">${driverOptions(drivers, {empty: driverRequired ? 'בחר נהג...' : 'ללא נהג', selected: defaultDriver})}</select></div>
+            <div class="field"><label>יום (חובה)</label><select id="pDay"><option value="">בחר יום...</option>${dayOptions(defaultDay)}</select></div>
+            <div class="field"><label>מספר חנות (חובה)</label>${storeNumbers === null
+                ? `<input id="pPoint" inputmode="numeric" value="${defaultPoint}">`
+                : `<select id="pPoint" ${storeOptionsError ? 'disabled' : ''}><option value="">בחר חנות...</option>${storeNumberOptions(storeNumbers, defaultPoint)}</select>`}</div>
+        </div>
+        ${showDrivers ? '<h3>נהגים</h3><div id="pDrivers"></div>' : ''}
+        ${wizardActions(`<button id="pSave" class="wizard-next">${finalLabel}</button>`,
+            '<button id="pMore" class="wizard-stay">אשר ושייך חנות פעם נוספת</button>')}`;
+    if (storeOptionsError) wz.msg(storeOptionsError);
+    if (showDrivers) renderTable('pDrivers', drivers, {columns: ['driver_id', 'driver_name']});
+    const validationError = () => {
+        if (storeOptionsError) return storeOptionsError.message || 'לא ניתן לטעון את החנויות. יש לנסות שוב.';
+        if (driverRequired && !val('pDriver')) return 'יש לבחור נהג.';
+        if (!val('pDay')) return 'יש לבחור יום חלוקה.';
+        if (dayDependentStores && $('pPoint').disabled) return 'החנויות ליום שנבחר עדיין נטענות או שלא ניתן לטעון אותן.';
+        if (!isInt(val('pPoint'))) return 'יש לבחור מספר חנות תקין.';
+        return '';
+    };
+    const complete = () => validationError() === '';
+    const submit = async () => {
+        const r = await api('/api/admin/db/point', 'POST', {d_id: val('pDriver'), day: val('pDay'), point: val('pPoint')});
+        if (r.ok) wz.track(r);
+        return r;
+    };
+    wz.bindAction($('pMore'), complete, validationError, async () => {
+        const r = await submit();
+        wz.msg(r);
+        if (r.ok) {
+            $('pDriver').value = driverRequired ? String(defaultDriver) : '';
+            $('pPoint').value = '';
+        }
+    });
+    wz.forward(body, $('pSave'), complete, async () => {
+        const r = await submit();
+        if (r.ok) wz.finish(r); else wz.msg(r);
+    }, validationError);
+    let storeRequest = 0;
+    const loadStoresForDay = async () => {
+        const day = val('pDay');
+        const point = $('pPoint');
+        if (!dayDependentStores || !point) return;
+        const request = ++storeRequest;
+        point.disabled = true;
+        point.innerHTML = `<option value="">${day ? 'טוען חנויות...' : 'בחר יום תחילה'}</option>`;
+        storeOptionsError = null;
+        if (!day) return;
+        const options = await loadStoreOptions(day);
+        if (request !== storeRequest || val('pDay') !== day || !point.isConnected) return;
+        if (!options.ok || !options.delivery_ok) {
+            point.innerHTML = '<option value="">לא ניתן לטעון חנויות ליום זה</option>';
+            storeOptionsError = options.ok
+                ? {ok: false, message: options.delivery_error || 'לא נמצאו חנויות בקו החלוקה של היום שנבחר.'}
+                : options;
+            wz.msg(storeOptionsError);
+            return;
+        }
+        if (!(options.today_store_numbers || []).length) {
+            point.innerHTML = '<option value="">לא נמצאו חנויות ליום זה</option>';
+            storeOptionsError = {ok: false, message: 'לא נמצאו חנויות בקו החלוקה של היום שנבחר.'};
+            wz.msg(storeOptionsError);
+            return;
+        }
+        storeOptionsError = null;
+        point.innerHTML = '<option value="">בחר חנות...</option>' + storeNumberOptions(options.today_store_numbers || []);
+        point.disabled = false;
+    };
+    if (dayDependentStores) $('pDay').onchange = loadStoresForDay;
+}
+
+/* ---- 4.1 הכנסת חנות חדשה */
+function wizardStore(host) {
+    const wz = new Wizard(host, 'הכנסת חנות חדשה', ['פרטי חנות', 'יום חלוקה', 'שיוך נקודה']);
+    wz.stepRenderers = [
+        async (wz, body) => {
+            const storeOptions = await loadStoreOptions();
+            if (body !== $('wzBody')) return;
+            const areas = storeOptions.areas || [];
+            let customAreaValue = '__custom_area__';
+            while (areas.some(area => area.replace(/\s+/g, '_') === customAreaValue)) customAreaValue += '_';
+            body.innerHTML = `${hintBox('מלא את שלושת השדות (המספר חייב להיות תקין). ' + FORWARD_HINT)}
+                <div class="form-grid">
+                    <div class="field"><label>מספר חנות</label><input id="sNum" inputmode="numeric" value="${wz.ctx.store_number || ''}"></div>
+                    <div class="field"><label>שם חנות</label><input id="sName" value="${escapeHtml(wz.ctx.store_name || '')}"><p class="hint">אפשר להשתמש ב-_ במקום רווח.</p></div>
+                    <div class="field"><label>אזור</label><select id="sArea"><option value="">בחר אזור...</option>${areas.map(area => `<option value="${escapeHtml(area.replace(/\s+/g, '_'))}" ${area.replace(/\s+/g, '_') === wz.ctx.store_area ? 'selected' : ''}>${escapeHtml(area)}</option>`).join('')}<option value="${escapeHtml(customAreaValue)}">אחר</option></select></div>
+                    <div class="field" id="sCustomAreaField" hidden><label for="sCustomArea">שם האזור החדש</label><input id="sCustomArea" maxlength="20" disabled><p class="hint">יש להזין שם אזור חדש, עד 20 תווים.</p></div>
+                </div>
+                ${wizardActions('<button id="sNext" class="wizard-next">המשך לצעד הבא</button>')}`;
+            if (!storeOptions.ok) showResult('wzMsg', storeOptions);
+            const isCustomArea = () => val('sArea') === customAreaValue;
+            const updateCustomArea = () => {
+                const custom = isCustomArea();
+                $('sCustomAreaField').hidden = !custom;
+                $('sCustomArea').disabled = !custom;
+            };
+            $('sArea').addEventListener('change', updateCustomArea);
+            updateCustomArea();
+            const validationError = () => {
+                if (!isInt(val('sNum'))) return 'יש להזין מספר חנות תקין.';
+                if (!filled('sName')) return 'יש להזין שם חנות.';
+                if (isCustomArea() && !val('sCustomArea')) return 'בחרת באזור "אחר"; יש להזין שם לאזור החדש.';
+                return '';
+            };
+            wz.forward(body, $('sNext'), () => validationError() === '', async () => {
+                const area = isCustomArea() ? val('sCustomArea').trim() : val('sArea') || 'בלי_אזור';
+                const r = await api('/api/admin/db/insert-store', 'POST',
+                    {store_number: val('sNum'), store_name: val('sName'), store_area: area});
+                if (!r.ok) return wz.msg(r);
+                wz.track(r);
+                wz.ctx.store_number = val('sNum');
+                wz.goto(1, r);
+            }, validationError);
+        },
+        (wz, body) => {
+            body.innerHTML = `${hintBox('בחר באיזה יום החנות מקבלת סחורה. מספר החנות מופיע כברירת מחדל מהצעד הקודם (פרטי חנות). "אשר סופית והכנס חנות לעוד יום" שומר את היום ומנקה את שדה היום כדי להוסיף יום נוסף. ' + FORWARD_HINT)}
+                <div class="form-grid">
+                    <div class="field"><label>יום</label><select id="dDay"><option value="">בחר יום...</option>${dayOptions()}</select></div>
+                    <div class="field"><label>מספר חנות</label><input id="dNum" inputmode="numeric" value="${wz.ctx.store_number}"></div>
+                </div>
+                ${wizardActions('<button id="dNext" class="wizard-next">אשר סופית והמשך לצעד הבא</button>',
+                    '<button id="dMore" class="wizard-stay">אשר סופית והכנס חנות לעוד יום</button>')}`;
+            const validationError = () => {
+                if (!val('dDay')) return 'יש לבחור יום חלוקה.';
+                if (!isInt(val('dNum'))) return 'יש להזין מספר חנות תקין.';
+                return '';
+            };
+            const complete = () => validationError() === '';
+            const submit = async () => {
+                const r = await api('/api/admin/db/delivery-day', 'POST', {day: val('dDay'), store_number: val('dNum')});
+                if (r.ok) wz.track(r);
+                return r;
+            };
+            wz.bindAction($('dMore'), complete, validationError, async () => {
+                const r = await submit();
+                wz.msg(r);
+                if (r.ok) {
+                    $('dDay').value = '';
+                    $('dNum').value = wz.ctx.store_number;
+                }
+            });
+            wz.forward(body, $('dNext'), complete, async () => {
+                const r = await submit();
+                if (!r.ok) return wz.msg(r);
+                wz.goto(2, r);
+            }, validationError);
+        },
+        async (wz, body) => {
+            const drivers = await loadDrivers();
+            pointStep(wz, body, {drivers, defaultPoint: wz.ctx.store_number, finalLabel: 'אשר ושמור שינויים'});
+        },
+    ];
+    wz.draw();
+}
+
+/* ---- 4.2 הכנסת נהג חדש */
+function wizardDriver(host) {
+    const wz = new Wizard(host, 'הכנסת נהג חדש', ['פרטי נהג', 'שיוך נקודה']);
+    wz.stepRenderers = [
+        (wz, body) => {
+            body.innerHTML = `${hintBox('מלא שם נהג. טלפון אפשר להשאיר ריק (יבחר מספר אקראי), ואם ממלאים - בדיוק 9 ספרות. ' + FORWARD_HINT)}
+                <div class="form-grid">
+                    <div class="field"><label>שם נהג (חובה)</label><input id="nName"></div>
+                    <div class="field"><label>טלפון (9 ספרות, לא חובה)</label><input id="nPhone" inputmode="numeric" maxlength="9"></div>
+                </div>
+                ${wizardActions('<button id="nNext" class="wizard-next">אשר והמשך לצעד הבא</button>')}`;
+            const validationError = () => {
+                if (!val('nName')) return 'יש להזין שם נהג.';
+                if (val('nPhone') !== '' && !/^\d{9}$/.test(val('nPhone'))) return 'מספר הטלפון חייב להכיל בדיוק 9 ספרות, או להשאיר את השדה ריק.';
+                return '';
+            };
+            wz.forward(body, $('nNext'), () => validationError() === '', async () => {
+                const r = await api('/api/admin/db/driver', 'POST', {name: val('nName'), phone: val('nPhone')});
+                if (!r.ok) return wz.msg(r);
+                wz.track(r);
+                wz.ctx.driver_id = r.driver.driver_id;
+                wz.goto(1, r);
+            }, validationError);
+        },
+        async (wz, body) => {
+            const [drivers, storeOptions] = await Promise.all([loadDrivers(), loadStoreOptions()]);
+            if (body !== $('wzBody')) return;
+            const storeOptionsError = !storeOptions.ok ? storeOptions
+                : !storeOptions.delivery_ok ? {ok: false, message: storeOptions.delivery_error || 'לא נמצאו חנויות ליום הנוכחי.'}
+                    : null;
+            if (storeOptionsError) wz.msg(storeOptionsError);
+            pointStep(wz, body, {drivers, defaultDriver: wz.ctx.driver_id, finalLabel: 'אשר ושמור שינויים',
+                showDrivers: true, driverRequired: true, storeNumbers: storeOptionsError ? [] : storeOptions.today_store_numbers || [],
+                storeOptionsError, dayDependentStores: true,
+                defaultDay: storeOptions.day || ''});
+        },
+    ];
+    wz.draw();
+}
+
+/* ---- 4.3 שינוי קו חלוקה */
+function wizardLine(host) {
+    const wz = new Wizard(host, 'שינוי קו חלוקה', ['יום ומספרי חנויות', 'הסרת נקודות', 'שיוך נהגים']);
+    wz.stepRenderers = [
+        async (wz, body) => {
+            const storeOptions = await loadStoreOptions();
+            if (body !== $('wzBody')) return;
+            const selectedStores = Array.isArray(wz.ctx.stores) ? wz.ctx.stores : [];
+            body.innerHTML = `${hintBox('בחר יום ואת החנויות החדשות של הקו. סמן את תיבת הסימון ליד כל חנות; אפשר לבחור כמה חנויות. הקו הקיים נשמר כדי שאפשר יהיה לבטל. ' + FORWARD_HINT)}
+                <div class="form-grid">
+                    <div class="field"><label>יום</label><select id="lDay"><option value="">בחר יום...</option>${dayOptions(wz.ctx.day || '')}</select></div>
+                    <div class="field"><label>מספרי חנויות ושמות</label><div id="lStores" class="multi-list">${existingStoreOptions(storeOptions.stores || [], selectedStores)}</div></div>
+                </div>
+                ${wizardActions('<button id="lNext" class="wizard-next">אשר והמשך</button>')}`;
+            if (!storeOptions.ok) wz.msg(storeOptions);
+            const validationError = () => {
+                if (!val('lDay')) return 'יש לבחור יום חלוקה.';
+                if (!storeOptions.ok) return storeOptions.message || 'לא ניתן לטעון את רשימת החנויות.';
+                if (!(storeOptions.stores || []).length) return 'לא נמצאו חנויות קיימות לבחירה.';
+                if (!$('lStores').querySelectorAll('input:checked').length) return 'יש לבחור לפחות חנות אחת לקו החלוקה.';
+                return '';
+            };
+            wz.forward(body, $('lNext'), () => validationError() === '', async () => {
+                const stores = [...$('lStores').querySelectorAll('input:checked')].map(input => input.value);
+                const r = await api('/api/admin/line/step1', 'POST', {day: val('lDay'), stores_numbers: stores});
+                if (!r.ok) return wz.msg(r);
+                wz.track(r);
+                wz.ctx.day = val('lDay');
+                wz.ctx.stores = stores;
+                wz.goto(1, r);
+            }, validationError);
+        },
+        async (wz, body) => {
+            const r = await api('/api/admin/line/points', 'POST', {day: wz.ctx.day});
+            const rows = r.ok ? r.rows || [] : [];
+            let cleared = r.ok && rows.length === 0;
+            body.innerHTML = `${hintBox('אלו הנקודות שמשויכות כרגע ליום שבחרת. כדי להתחיל שיוך חדש יש להסיר אותן. ' + FORWARD_HINT)}
+                <div id="lTable"></div>
+                <div class="row-buttons"><button id="lClear" class="danger" ${rows.length ? '' : 'disabled'}>הסר נקודות משויכות אלו מיום זה</button></div>
+                ${wizardActions('<button id="lNext2" class="wizard-next">המשך לצעד הבא</button>')}`;
+            renderTable('lTable', rows, {columns: ['point', 'store_name', 'driver_name'], empty: 'אין נקודות משויכות ליום זה.'});
+            if (!r.ok) wz.msg(r);
+            $('lClear').onclick = async () => {
+                if (wz.actionInProgress) return;
+                if (!confirm('הנקודות המשויכות ליום הזה יוסרו. אפשר לבטל אותן בחזרה למסך הראשי. להמשיך?')) return;
+                const c = await wz.run(() => api('/api/admin/line/clear', 'POST', {day: wz.ctx.day}), $('lClear'));
+                wz.msg(c);
+                if (c.ok) {
+                    wz.track(c);
+                    cleared = true;
+                    $('lClear').disabled = true;
+                    $('lTable').innerHTML = '<div class="empty-state">הנקודות הוסרו.</div>';
+                }
+            };
+            const validationError = () => !r.ok
+                ? r.message || 'לא ניתן לטעון את הנקודות המשויכות ליום שנבחר.'
+                : 'יש להסיר את הנקודות המשויכות לפני שיוך נהגים.';
+            wz.forward(body, $('lNext2'), () => r.ok && cleared, async () => wz.goto(2), validationError);
+        },
+        async (wz, body) => {
+            const r = await api('/api/admin/line/step3-data', 'POST', {day: wz.ctx.day});
+            if (!r.ok) { body.innerHTML = ''; return wz.msg(r); }
+            body.innerHTML = `${hintBox('בחר נהג לכל חנות בקו. ' + FORWARD_HINT)}
+                <div class="table-wrap"><table class="data"><thead><tr><th>מספר חנות</th><th>שם חנות</th><th>נהג</th></tr></thead><tbody>
+                ${r.rows.map(s => `<tr data-store="${s.store_number}"><td>${s.store_number}</td><td>${escapeHtml(s.store_name)}</td>
+                    <td><select class="drv">${driverOptions(r.drivers, {empty: 'בחר נהג...'})}</select></td></tr>`).join('')}
+                </tbody></table></div>
+                ${wizardActions('<button id="lSave" class="wizard-next">אשר ושמור שינויים</button>')}`;
+            const validationError = () => {
+                if (!r.rows.length) return 'לא נמצאו חנויות לשיוך נהגים בקו החלוקה.';
+                const missing = [...body.querySelectorAll('.drv')].filter(select => !select.value);
+                if (missing.length) return `יש לבחור נהג לכל חנות. נותרו ${missing.length} חנויות ללא נהג.`;
+                return '';
+            };
+            wz.forward(body, $('lSave'), () => validationError() === '', async () => {
+                const assignments = [...body.querySelectorAll('tbody tr')].map(tr =>
+                    ({point: tr.dataset.store, driver_id: tr.querySelector('.drv').value}));
+                const f = await api('/api/admin/line/finish', 'POST', {day: wz.ctx.day, assignments});
+                if (f.ok) wz.finish(f); else wz.msg(f);
+            }, validationError);
+        },
+    ];
+    wz.draw();
+}
+
+/* ---- 4.4 פעולות נוספות */
+function genericStoreAreaHtml(id, areas) {
+    return `<select id="${id}"><option value="">בחר אזור...</option>${areas.map(area =>
+        `<option value="${escapeHtml(area)}">${escapeHtml(area)}</option>`).join('')}
+        <option value="__other_area__">אחר</option></select>
+        <div id="${id}_custom_field" hidden><input id="${id}_custom" maxlength="20" placeholder="הזן אזור חדש"></div>`;
+}
+
+function genericStoreMultiHtml(id, stores) {
+    return `<div id="${id}" class="generic-multi-select">
+        <input class="generic-store-search" type="search" aria-label="חיפוש חנות" placeholder="חיפוש לפי שם או מספר חנות">
+        <div class="generic-multi-toolbar"><span class="generic-store-count">לא נבחרו חנויות</span>
+            <button type="button" class="secondary generic-store-all">בחר הכל</button>
+            <button type="button" class="secondary generic-store-clear">נקה בחירה</button></div>
+        <div class="generic-multi-list">${stores.map(store => `<label class="generic-multi-item">
+            <input type="checkbox" class="generic-store-check" value="${escapeHtml(store.stores_numbers)}"
+                data-store-name="${escapeHtml(store.stores_names)}">
+            <span>${escapeHtml(store.stores_names)} (${escapeHtml(store.stores_numbers)})</span>
+        </label>`).join('')}</div></div>`;
+}
+
+function genericStorePrioritiesHtml(id) {
+    return `<div id="${id}" class="generic-store-priorities"><p class="hint">בחר חנויות כדי להגדיר עדיפות.</p></div>`;
+}
+
+function bindGenericStoreMulti(id, priorityId) {
+    const box = $(id), search = box.querySelector('.generic-store-search');
+    const items = [...box.querySelectorAll('.generic-multi-item')];
+    const update = () => {
+        const selected = [...box.querySelectorAll('.generic-store-check:checked')];
+        const count = selected.length;
+        box.querySelector('.generic-store-count').textContent = count ? `נבחרו ${count} חנויות` : 'לא נבחרו חנויות';
+        if (priorityId) {
+            const priorities = $(priorityId);
+            const preserved = new Map([...priorities.querySelectorAll('.generic-store-priority')]
+                .map(select => [select.dataset.storeNumber, select.value]));
+            priorities.innerHTML = selected.length ? selected.map(input => {
+                const value = preserved.get(input.value) || '2';
+                return `<label class="generic-priority-item"><span>${escapeHtml(input.dataset.storeName)} (${escapeHtml(input.value)})</span>
+                    <select class="generic-store-priority" data-store-number="${escapeHtml(input.value)}" aria-label="עדיפות לחנות ${escapeHtml(input.dataset.storeName)}">
+                        <option value="1" ${value === '1' ? 'selected' : ''}>1</option>
+                        <option value="2" ${value === '2' ? 'selected' : ''}>2</option>
+                    </select></label>`;
+            }).join('') : '<p class="hint">בחר חנויות כדי להגדיר עדיפות.</p>';
+        }
+    };
+    search.oninput = () => {
+        const query = search.value.trim().toLocaleLowerCase();
+        items.forEach(item => { item.hidden = !item.textContent.toLocaleLowerCase().includes(query); });
+    };
+    box.querySelector('.generic-store-all').onclick = () => {
+        items.filter(item => !item.hidden).forEach(item => { item.querySelector('input').checked = true; });
+        update();
+    };
+    box.querySelector('.generic-store-clear').onclick = () => {
+        box.querySelectorAll('.generic-store-check').forEach(input => { input.checked = false; });
+        update();
+    };
+    box.addEventListener('change', update);
+    update();
+}
+
+async function viewExtra(host) {
+    host.innerHTML = panel(`<h3>פעולות נוספות</h3>
+        ${hintBox('בחר קודם את קובץ ה-Router ואחר כך את הפעולה, מלא את השדות ולחץ על "הפעל". שדות עם * הם חובה. בפעולות בלי שדות הכפתור מופיע מיד אחרי הבחירה.')}
+        ${msgBox()}<div id="exBody"><span class="spinner"></span> טוען...</div>`);
+    const reg = await api('/api/admin/generic/registry');
+    if (!reg.ok) { $('exBody').innerHTML = ''; return showResult('msg', reg); }
+    $('exBody').innerHTML = `
+        <div class="form-grid">
+            <div class="field"><label>קובץ Router</label><select id="exGroup"><option value="">בחר...</option>
+                ${reg.groups.map(g => `<option value="${g.id}">${escapeHtml(g.label)} (${g.id}.py)</option>`).join('')}</select></div>
+            <div class="field"><label>פעולה</label><select id="exFunc" disabled><option value="">בחר קודם Router</option></select></div>
+        </div>
+        <div id="exForm"></div><div id="exResult"></div>`;
+    let group = null, func = null;
+    $('exGroup').onchange = () => {
+        group = reg.groups.find(g => g.id === $('exGroup').value) || null;
+        func = null;
+        $('exForm').innerHTML = '';
+        $('exResult').innerHTML = '';
+        $('exFunc').disabled = !group;
+        $('exFunc').innerHTML = '<option value="">בחר פעולה...</option>' +
+            (group ? group.functions.map(f => `<option value="${f.id}">${escapeHtml(f.label)}</option>`).join('') : '');
+    };
+    $('exFunc').onchange = async () => {
+        func = group ? group.functions.find(f => f.id === $('exFunc').value) : null;
+        $('exResult').innerHTML = '';
+        showMessage('msg', 'info', '');
+        if (!func) { $('exForm').innerHTML = ''; return; }
+        const selectedFunc = func;
+        const needsOptions = func.params.some(p => ['store_area', 'store_multi', 'driver_select'].includes(p.type));
+        let genericOptions = {areas: [], stores: [], drivers: []};
+        if (needsOptions) {
+            const options = await api('/api/admin/generic/options');
+            if ($('exFunc').value !== selectedFunc.id) return;
+            if (!options.ok) { $('exForm').innerHTML = ''; return showResult('msg', options); }
+            genericOptions = options;
+        }
+        if (group.id === 'c_router_drivers') showDriversTable();
+        const fields = func.params.map((p, i) => {
+            const id = 'exp_' + i;
+            const label = escapeHtml(p.label) + (p.required ? ' *' : '');
+            let control;
+            if (p.type === 'day') control = `<select id="${id}"><option value="">בחר יום...</option>${dayOptions()}</select>`;
+            else if (p.type === 'delivery_store') control = `<select id="${id}" disabled><option value="">בחר קודם יום</option></select>`;
+            else if (p.type === 'store_area') control = genericStoreAreaHtml(id, genericOptions.areas || []);
+            else if (p.type === 'store_multi') control = genericStoreMultiHtml(id, genericOptions.stores || []);
+            else if (p.type === 'store_priorities') control = genericStorePrioritiesHtml(id);
+            else if (p.type === 'priority_select') control = `<div class="generic-priority-picker">
+                <span class="generic-priority-icon" aria-hidden="true">✦</span>
+                <select id="${id}" aria-label="עדיפות חדשה">
+                    <option value="2" selected>2 · עדיפות רגילה</option>
+                    <option value="1">1 · עדיפות גבוהה</option>
+                </select></div>`;
+            else if (p.type === 'driver_select') control = `<select id="${id}"><option value="">בחר נהג...</option>${
+                (genericOptions.drivers || []).map(driver => `<option value="${escapeHtml(driver.driver_id)}">${
+                    escapeHtml(driver.driver_name)} (${escapeHtml(driver.driver_id)})</option>`).join('')}</select>`;
+            else if (p.type === 'day_point') control = `<select id="${id}" disabled><option value="">בחר תחילה יום</option></select>`;
+            else if (p.type === 'stores_table') control = storesTableHtml(id);
+            else if (func.id === 'insert_new_driver' && p.name === 'phone')      /* default: a random 9 digits number, the admin may change it */
+                control = `<input id="${id}" inputmode="numeric" maxlength="10" value="${randomPhone()}">`;
+            else control = `<input id="${id}" ${['int', 'float'].includes(p.type) ? 'inputmode="decimal"' : ''} placeholder="${escapeHtml(p.hint || '')}">`;
+            return `<div class="field"><label>${label}</label>${control}${p.hint && p.type !== 'stores_table' ? `<p class="hint">${escapeHtml(p.hint)}</p>` : ''}</div>`;
+        }).join('');
+        $('exForm').innerHTML = `${hintBox(escapeHtml(func.hint))}<div class="form-grid">${fields}</div>
+            <div class="row-buttons"><button id="exRun">הפעל</button></div>`;
+        const priorityIndex = func.params.findIndex(p => p.type === 'store_priorities');
+        func.params.forEach((p, i) => {
+            const id = 'exp_' + i;
+            if (p.type === 'stores_table') bindStoresTable(id);
+            if (p.type === 'store_multi') bindGenericStoreMulti(id, priorityIndex >= 0 ? 'exp_' + priorityIndex : null);
+            if (p.type === 'store_area') {
+                const area = $(id), custom = $(id + '_custom_field');
+                area.onchange = () => { custom.hidden = area.value !== '__other_area__'; checkRun(); };
+                $(id + '_custom').oninput = () => checkRun();
+            }
+        });
+        const checkRun = bindValidation($('exForm'), $('exRun'), () => func.params.every((p, i) => {
+            const v = paramValue(p, i);
+            return !p.required || (Array.isArray(v) ? v.length > 0 : v !== '');
+        }));
+        if (func.id === 'update_priorities_store') {
+            const day = $('exp_0'), store = $('exp_1');
+            day.onchange = async () => {
+                const selectedDay = day.value;
+                store.disabled = true;
+                store.innerHTML = '<option value="">טוען חנויות...</option>';
+                checkRun();
+                if (!selectedDay) { store.innerHTML = '<option value="">בחר קודם יום</option>'; return; }
+                const r = await api('/api/admin/generic/call', 'POST', {router: 'b_router_delivery', function: 'get_delivery', params: {day: selectedDay}});
+                if (day.value !== selectedDay || !$('exp_1') || $('exp_1') !== store) return;
+                if (!r.ok) { store.innerHTML = '<option value="">לא ניתן לטעון חנויות</option>'; showResult('msg', r); return; }
+                const line = r.result.data;
+                store.innerHTML = '<option value="">בחר חנות...</option>' + line.stores_numbers.map((n, i) =>
+                    `<option value="${n}">${escapeHtml(n)} — עדיפות ${escapeHtml(line.priorities_numbers[i] ?? 'לא הוגדרה')}</option>`).join('');
+                store.disabled = false;
+                checkRun();
+            };
+        }
+        const dayIndex = func.params.findIndex(p => p.type === 'day');
+        const dayPointParams = func.params.map((p, i) => ({p, i})).filter(item => item.p.type === 'day_point');
+        if (dayIndex >= 0 && dayPointParams.length) {
+            const day = $('exp_' + dayIndex);
+            let pointOptionsRequest = 0;
+            const loadPoints = async () => {
+                const request = ++pointOptionsRequest;
+                const selectedDay = day.value;
+                dayPointParams.forEach(({i}) => {
+                    const point = $('exp_' + i);
+                    point.disabled = true;
+                    point.innerHTML = `<option value="">${selectedDay ? 'טוען נקודות...' : 'בחר תחילה יום'}</option>`;
+                });
+                checkRun();
+                if (!selectedDay) return;
+                const options = await api('/api/admin/generic/points?day=' + encodeURIComponent(selectedDay));
+                if (request !== pointOptionsRequest || day.value !== selectedDay) return;
+                if (!options.ok) {
+                    dayPointParams.forEach(({i}) => {
+                        $('exp_' + i).innerHTML = '<option value="">לא ניתן לטעון נקודות</option>';
+                    });
+                    showResult('msg', options);
+                    return;
+                }
+                dayPointParams.forEach(({i}) => {
+                    const point = $('exp_' + i);
+                    point.innerHTML = '<option value="">בחר נקודה...</option>' + (options.points || []).map(item =>
+                        `<option value="${escapeHtml(item.point)}">${escapeHtml(item.point)}</option>`).join('');
+                    point.disabled = false;
+                });
+                checkRun();
+            };
+            day.onchange = loadPoints;
+        }
+        $('exForm').addEventListener('input', checkRun);      /* also for rows added later to a stores table */
+        $('exForm').addEventListener('change', checkRun);
+        $('exForm').addEventListener('click', () => setTimeout(checkRun, 0));
+        $('exRun').onclick = async () => {
+            const destructive = /^(delete|refresh|reset|restore)/.test(func.id);
+            if (destructive && !confirm(func.hint + '\n\nלהמשיך?')) return;
+            const params = {};
+            func.params.forEach((p, i) => params[p.name] = paramValue(p, i));
+            const r = await withBusy($('exRun'), () => api('/api/admin/generic/call', 'POST', {router: group.id, function: func.id, params, confirmed: destructive}));
+            showResult('msg', r);
+            renderGenericResult(r);
+            if (r.ok && func.id === 'insert_new_driver') {
+                func.params.forEach((p, i) => { if (p.name === 'phone') $('exp_' + i).value = randomPhone(); });
+            }
+        };
+    };
+}
+
+/* a table of input cells (one row per store) instead of a JSON text box; the server builds the JSON */
+function storeRowHtml() {
+    return `<tr class="st-row"><td><input class="st-num" inputmode="numeric"></td>
+        <td><input class="st-c" inputmode="numeric" placeholder="0"></td>
+        <td><input class="st-b" inputmode="numeric" placeholder="0"></td>
+        <td><input class="st-n" placeholder="לא חובה"></td>
+        <td><button type="button" class="secondary st-del">הסר</button></td></tr>`;
+}
+
+function storesTableHtml(id) {
+    return `<div id="${id}" class="stores-table"><div class="table-wrap"><table class="data"><thead><tr>
+        <th>${COLUMN_LABELS.store_number}</th><th>${COLUMN_LABELS.cartoons_count}</th><th>${COLUMN_LABELS.bags_count}</th><th>${COLUMN_LABELS.note}</th><th></th>
+        </tr></thead><tbody>${storeRowHtml()}</tbody></table></div>
+        <div class="row-buttons"><button type="button" class="secondary st-add">הוסף שורת חנות</button></div></div>`;
+}
+
+function bindStoresTable(id) {
+    const box = document.getElementById(id);
+    const body = box.querySelector('tbody');
+    const wire = () => body.querySelectorAll('.st-del').forEach(b => b.onclick = () => {
+        if (body.rows.length > 1) b.closest('tr').remove();
+    });
+    box.querySelector('.st-add').onclick = () => { body.insertAdjacentHTML('beforeend', storeRowHtml()); wire(); };
+    wire();
+}
+
+/* the value of one generic parameter: text, or a list of row objects for a stores table */
+function paramValue(p, i) {
+    const el = $('exp_' + i);
+    if (p.type === 'store_area')
+        return el.value === '__other_area__' ? $('exp_' + i + '_custom').value.trim() : el.value.trim();
+    if (p.type === 'store_multi')
+        return [...el.querySelectorAll('.generic-store-check:checked')].map(input => input.value);
+    if (p.type === 'store_priorities')
+        return [...el.querySelectorAll('.generic-store-priority')].map(select => select.value);
+    if (p.type !== 'stores_table') return el.value.trim();
+    return [...el.querySelectorAll('.st-row')].map(tr => ({
+        store_number: tr.querySelector('.st-num').value.trim(),
+        cartoons_count: tr.querySelector('.st-c').value.trim(),
+        bags_count: tr.querySelector('.st-b').value.trim(),
+        note: tr.querySelector('.st-n').value.trim(),
+    })).filter(r => r.store_number || r.cartoons_count || r.bags_count || r.note);
+}
+
+function randomPhone() {
+    let digits = '';
+    for (let i = 0; i < 9; i++) digits += Math.floor(Math.random() * 10);
+    return digits;
+}
+
+const DRIVER_COLUMNS = ['driver_id', 'driver_name', 'driver_phone', 'driver_status', 'cartoons_count', 'max_cartoons_count'];
+
+/* every driver function shows the DataFrame of all the drivers (get_drivers() of c_router_drivers.py) */
+function driversTableHtml() {
+    return '<h3>כל פרטי הנהגים</h3><div id="exDrivers"></div>';
+}
+
+function fillDriversTable(drivers) {
+    if (!$('exDrivers')) return;
+    renderTable('exDrivers', drivers || [], {columns: DRIVER_COLUMNS, empty: 'אין נהגים בטבלה.'});
+}
+
+async function showDriversTable() {
+    $('exResult').innerHTML = driversTableHtml();
+    const t = await api('/api/admin/drivers-table');
+    fillDriversTable(t.drivers);
+}
+
+function findRows(obj) {
+    if (Array.isArray(obj)) return obj.length && typeof obj[0] === 'object' && obj[0] !== null ? obj : null;
+    if (obj && typeof obj === 'object') {
+        for (const v of Object.values(obj)) {
+            const found = findRows(v);
+            if (found) return found;
+        }
+    }
+    return null;
+}
+
+function renderGenericResult(r) {
+    const box = $('exResult');
+    if (r.drivers !== undefined) {              /* a driver function: always the table of all drivers */
+        box.innerHTML = driversTableHtml();
+        fillDriversTable(r.drivers);
+        return;
+    }
+    if (!r.ok || r.result === undefined || r.result === null) { box.innerHTML = ''; return; }
+    /* the answer of the function as a table (never as JSON text) */
+    let rows = findRows(r.result);
+    const data = r.result && r.result.data;
+    const lines = Array.isArray(data) ? data : (data && data.stores_numbers ? [data] : []);
+    if (lines.length && lines.every(line => Array.isArray(line.stores_numbers))) {
+        rows = lines.flatMap(line => line.stores_numbers.length
+            ? line.stores_numbers.map((store_number, i) => ({day: line.day, store_number,
+                priority_number: line.priorities_numbers[i], distribution_areas: line.distribution_areas}))
+            : [{day: line.day, store_number: '', priority_number: '', distribution_areas: line.distribution_areas}]);
+    }
+    box.innerHTML = '<h3>תוצאה</h3><div id="exTable"></div>';
+    if (rows) renderTable('exTable', rows);
+    else renderTable('exTable', scalarRows(r.result), {columns: ['field', 'value'], labels: {field: 'שדה', value: 'ערך'},
+        empty: 'הפעולה בוצעה בהצלחה.'});
+}
+
+/* a plain answer (message, counters...) as field / value rows */
+function scalarRows(obj, prefix = '') {
+    if (obj === null || typeof obj !== 'object') return prefix ? [{field: prefix, value: obj}] : [];
+    return Object.entries(obj).flatMap(([k, v]) => (v !== null && typeof v === 'object' && !Array.isArray(v))
+        ? scalarRows(v, prefix + k + ' ')
+        : [{field: (prefix + k).trim(), value: v}]);
+}
+
+/* ===================================================================== "צפייה בטבלאות ספירה" */
+function viewCountStorage(host) {
+    host.innerHTML = panel(`<h3>צפייה בטבלאות ספירה</h3>
+        ${hintBox('בחר שנה (חובה), וחודש, יום ומספר חנות לפי הצורך. יום מחייב בחירת חודש. מספר החנות יוצג לפי הספירות השמורות בתאריך שנבחר.')}
+        <div class="counting-storage-date-grid">
+            <div class="field"><label for="csYear">שנה (חובה, מ-2026)</label><input id="csYear" type="number" min="2026" step="1" inputmode="numeric"></div>
+            <div class="field"><label for="csMonth">חודש (אופציונלי)</label><input id="csMonth" type="number" min="1" max="12" step="1" inputmode="numeric"></div>
+            <div class="field"><label for="csDay">יום (אופציונלי)</label><input id="csDay" type="number" min="1" max="31" step="1" inputmode="numeric"></div>
+            <div class="field"><label for="csStore">מספר חנות</label><select id="csStore"><option value="">ללא סינון (כל החנויות)</option></select></div>
+        </div>
+        <div class="row-buttons"><button id="csBtn" disabled>אשר והצג טבלת ספירה</button></div>
+        <div id="csMsg" class="message"></div>
+        <div id="csTable"><div class="empty-state">הזן פרמטרים ולחץ על "אשר והצג טבלת ספירה".</div></div>
+        <hr>
+        <h3>צפייה בטווח תאריכים</h3>
+        ${hintBox('הזן תאריך התחלה ותאריך סיום. כל תאריך כולל שנה, חודש ויום; מספר החנות יוצג לפי הספירות השמורות בטווח שנבחר.')}
+        <div class="counting-storage-range-row">
+            <strong>תאריך התחלה</strong>
+            <div class="field"><label for="csrStartYear">שנה</label><input id="csrStartYear" type="number" min="2026" step="1" inputmode="numeric"></div>
+            <div class="field"><label for="csrStartMonth">חודש</label><input id="csrStartMonth" type="number" min="1" max="12" step="1" inputmode="numeric"></div>
+            <div class="field"><label for="csrStartDay">יום</label><input id="csrStartDay" type="number" min="1" max="31" step="1" inputmode="numeric"></div>
+        </div>
+        <div class="counting-storage-range-row">
+            <strong>תאריך סיום</strong>
+            <div class="field"><label for="csrEndYear">שנה</label><input id="csrEndYear" type="number" min="2026" step="1" inputmode="numeric"></div>
+            <div class="field"><label for="csrEndMonth">חודש</label><input id="csrEndMonth" type="number" min="1" max="12" step="1" inputmode="numeric"></div>
+            <div class="field"><label for="csrEndDay">יום</label><input id="csrEndDay" type="number" min="1" max="31" step="1" inputmode="numeric"></div>
+        </div>
+        ${hintBox('כאשר האפשרות פעילה (מסומנת), התוצאות יוצגו בסיכום חודשי. כאשר היא כבויה, התוצאות יוצגו לפי ימים.')}
+        <label class="counting-storage-monthly-switch" for="csrMonthly">
+            <input id="csrMonthly" type="checkbox" checked>
+            <span>הצגת סיכום חודשי</span>
+        </label>
+        <div class="field counting-storage-store"><label for="csrStore">מספר חנות</label><select id="csrStore"><option value="">ללא סינון (כל החנויות)</option></select></div>
+        <div class="row-buttons"><button id="csrBtn" disabled>צפייה בטווח תאריכים</button></div>
+        <div id="csrMsg" class="message"></div>
+        <div id="csrTable"><div class="empty-state">בחר טווח תאריכים ולחץ על "צפייה בטווח תאריכים".</div></div>`);
+
+    const numberOrEmpty = id => val(id) === '' ? null : Number(val(id));
+    const isOptionalNumber = (id, minimum, maximum) => val(id) === ''
+        || (isInt(val(id)) && Number(val(id)) >= minimum && Number(val(id)) <= maximum);
+    const dateIsValid = (yearId, monthId, dayId) => {
+        const year = numberOrEmpty(yearId), month = numberOrEmpty(monthId), day = numberOrEmpty(dayId);
+        if (!isInt(val(yearId)) || year <= 2025 || !isInt(val(monthId)) || !isInt(val(dayId))) return false;
+        if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+        const date = new Date(year, month - 1, day);
+        return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day;
+    };
+    const bindInputs = (ids, button, validate) => {
+        const check = () => { button.disabled = !validate(); };
+        ids.forEach(id => {
+            $(id).addEventListener('input', check);
+            $(id).addEventListener('change', check);
+        });
+        check();
+        return check;
+    };
+    const dateValid = () => {
+        const year = numberOrEmpty('csYear'), month = numberOrEmpty('csMonth'), day = numberOrEmpty('csDay');
+        if (!isInt(val('csYear')) || year <= 2025 || !isOptionalNumber('csMonth', 1, 12)
+            || !isOptionalNumber('csDay', 1, 31) || (day !== null && month === null)) return false;
+        if (day !== null) {
+            const date = new Date(year, month - 1, day);
+            if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return false;
+        }
+        return val('csStore') === '' || (isInt(val('csStore')) && Number(val('csStore')) > 0);
+    };
+    const checkDate = bindInputs(['csYear', 'csMonth', 'csDay', 'csStore'], $('csBtn'), dateValid);
+    let storeOptionsRequest = 0;
+    const refreshDateStoreOptions = async () => {
+        const request = ++storeOptionsRequest;
+        const year = val('csYear'), month = val('csMonth'), day = val('csDay');
+        const storeSelect = $('csStore');
+        storeSelect.innerHTML = '<option value="">ללא סינון (כל החנויות)</option>';
+        showMessage('csMsg', '', '');
+        const yearValid = isInt(year) && Number(year) > 2025;
+        const monthValid = month === '' || (isInt(month) && Number(month) >= 1 && Number(month) <= 12);
+        const dayValid = day === '' || (isInt(day) && Number(day) >= 1 && Number(day) <= 31);
+        if (!yearValid || !monthValid || !dayValid || (day !== '' && month === '')) {
+            checkDate();
+            return;
+        }
+        if (day !== '') {
+            const selected = new Date(Number(year), Number(month) - 1, Number(day));
+            if (selected.getFullYear() !== Number(year) || selected.getMonth() !== Number(month) - 1
+                || selected.getDate() !== Number(day)) {
+                checkDate();
+                return;
+            }
+        }
+        const result = await api('/api/admin/counting-storage-day-stores', 'POST', {
+            year, month: month || null, day: day || null,
+        });
+        if (request !== storeOptionsRequest) return;
+        if (result.ok) {
+            (result.store_numbers || []).forEach(number => {
+                const option = document.createElement('option');
+                option.value = String(number);
+                option.textContent = String(number);
+                storeSelect.append(option);
+            });
+            showResult('csMsg', result);
+        } else {
+            showResult('csMsg', result);
+        }
+        checkDate();
+    };
+    ['csYear', 'csMonth', 'csDay'].forEach(id => {
+        $(id).addEventListener('input', refreshDateStoreOptions);
+        $(id).addEventListener('change', refreshDateStoreOptions);
+    });
+    const rangeValid = () => {
+        const startValid = dateIsValid('csrStartYear', 'csrStartMonth', 'csrStartDay');
+        const endValid = dateIsValid('csrEndYear', 'csrEndMonth', 'csrEndDay');
+        const start = `${val('csrStartYear')}-${val('csrStartMonth').padStart(2, '0')}-${val('csrStartDay').padStart(2, '0')}`;
+        const end = `${val('csrEndYear')}-${val('csrEndMonth').padStart(2, '0')}-${val('csrEndDay').padStart(2, '0')}`;
+        return startValid && endValid && start <= end
+            && (val('csrStore') === '' || (isInt(val('csrStore')) && Number(val('csrStore')) > 0));
+    };
+    const checkRange = bindInputs(['csrStartYear', 'csrStartMonth', 'csrStartDay', 'csrEndYear', 'csrEndMonth', 'csrEndDay', 'csrStore'], $('csrBtn'), rangeValid);
+    let rangeStoreOptionsRequest = 0;
+    const refreshRangeStoreOptions = async () => {
+        const request = ++rangeStoreOptionsRequest;
+        const storeSelect = $('csrStore');
+        storeSelect.innerHTML = '<option value="">ללא סינון (כל החנויות)</option>';
+        showMessage('csrMsg', '', '');
+        checkRange();
+        if (!dateIsValid('csrStartYear', 'csrStartMonth', 'csrStartDay')
+            || !dateIsValid('csrEndYear', 'csrEndMonth', 'csrEndDay')) return;
+        const start = `${val('csrStartYear')}-${val('csrStartMonth').padStart(2, '0')}-${val('csrStartDay').padStart(2, '0')}`;
+        const end = `${val('csrEndYear')}-${val('csrEndMonth').padStart(2, '0')}-${val('csrEndDay').padStart(2, '0')}`;
+        if (start > end) return;
+        const result = await api('/api/admin/counting-storage-range-stores', 'POST', {
+            start_date: {year: val('csrStartYear'), month: val('csrStartMonth'), day: val('csrStartDay')},
+            end_date: {year: val('csrEndYear'), month: val('csrEndMonth'), day: val('csrEndDay')},
+        });
+        if (request !== rangeStoreOptionsRequest) return;
+        if (result.ok) {
+            (result.store_numbers || []).forEach(number => {
+                const option = document.createElement('option');
+                option.value = String(number);
+                option.textContent = String(number);
+                storeSelect.append(option);
+            });
+        }
+        showResult('csrMsg', result);
+        checkRange();
+    };
+    ['csrStartYear', 'csrStartMonth', 'csrStartDay', 'csrEndYear', 'csrEndMonth', 'csrEndDay'].forEach(id => {
+        $(id).addEventListener('input', refreshRangeStoreOptions);
+        $(id).addEventListener('change', refreshRangeStoreOptions);
+    });
+
+    $('csBtn').onclick = async () => {
+        const r = await withBusy($('csBtn'), () => api('/api/admin/counting-storage-date-number', 'POST', {
+            year: val('csYear'), month: val('csMonth'), day: val('csDay'), store_number: val('csStore')}));
+        checkDate();
+        showResult('csMsg', r);
+        renderTable('csTable', r.rows || [], {empty: 'אין נתונים להצגה.'});
+    };
+    $('csrBtn').onclick = async () => {
+        const r = await withBusy($('csrBtn'), () => api('/api/admin/counting-storage-range', 'POST', {
+            start_date: {year: val('csrStartYear'), month: val('csrStartMonth'), day: val('csrStartDay')},
+            end_date: {year: val('csrEndYear'), month: val('csrEndMonth'), day: val('csrEndDay')},
+            store_number: val('csrStore'),
+            monthly: $('csrMonthly').checked}));
+        checkRange();
+        showResult('csrMsg', r);
+        renderTable('csrTable', r.rows || [], {empty: 'אין נתונים בטווח התאריכים שנבחר.'});
+    };
+}
+
+/* ===================================================================== start */
+document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && nav.l1 && nav.l1.id === 'merged') {
+        refreshMerged(false);
+        refreshReallocationEligibility();
+    }
+});
+
+(async function init() {
+    updateClock();
+    setInterval(updateClock, 1000);
+    await loadState();
+    openMenu();
+})();
+</script>
+</body>
+</html>
