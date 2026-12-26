@@ -41,9 +41,12 @@ def database_marker() -> Path:
 def open_database(timeout: float = 15) -> sqlite3.Connection:
     # Explicit paths or previously initialized databases must already exist.
     # mode=rw cannot create an empty replacement if such a file disappears.
-    if database_marker().exists() or (CONFIGURED_DB_PATH is not None and DB_PATH == CONFIGURED_DB_PATH):
+    if database_marker().exists() or CONFIGURED_DB_PATH is not None:
         if not DB_PATH.is_file():
-            raise RuntimeError(f"מסד הנתונים הקיים של KLC חסר: {DB_PATH}. יש לשחזר אותו מהגיבוי ולא ליצור מסד ריק.")
+            raise RuntimeError(
+                f"מסד הנתונים הקיים של KLC חסר: {DB_PATH}. "
+                "יש לשחזר אותו מהגיבוי ולא ליצור מסד ריק."
+            )
         return sqlite3.connect(DB_PATH.as_uri() + "?mode=rw", uri=True, timeout=timeout)
     return sqlite3.connect(DB_PATH, timeout=timeout)
 
@@ -102,9 +105,11 @@ def initialize_database() -> None:
         existing_klc_tables = existing_tables & table_creators.keys()
         missing = table_creators.keys() - existing_tables
         initialized = database_marker().exists()
-        if not existing_klc_tables and (initialized or existing_tables):
-            # A different or replaced database is not an empty KLC table.
-            raise RuntimeError(f"מסד הנתונים {DB_PATH} אינו מסד KLC תקין. יש לאתר את המסד המקורי.")
+        if existing_tables and not existing_klc_tables:
+            raise RuntimeError(
+                f"מסד הנתונים {DB_PATH} אינו מסד KLC תקין. "
+                "יש לאתר את המסד המקורי."
+            )
         if not existing_tables:
             # Initial installation retains the normal built-in stores.
             a_dal_stores.initialize_stores(conn=conn)
@@ -119,11 +124,11 @@ def initialize_database() -> None:
         if conn.execute("SELECT 1 FROM users WHERE role='admin' AND active=1").fetchone():
             # Keep all existing accounts and credentials unchanged.
             pass
-        elif (not initialized and
+        elif ((not initialized or not existing_tables) and
               not conn.execute("SELECT 1 FROM users LIMIT 1").fetchone() and
               not any(conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()
                       for table in ("sessions", "imports", "locations", "counters", "waves", "wave_items"))):
-            # First run, including the empty database template in v3.0/v3.1.
+            # First run, including an empty database copied with a stale marker.
             b_dal_users.initialize_admin(conn=conn)
         else:
             raise RuntimeError(
