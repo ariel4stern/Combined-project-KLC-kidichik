@@ -64,8 +64,8 @@ async function api(path,{method="GET",body,form}={}){
 function showLogin(){state.currentRequest++;state.user=null;state.activitiesStarted=false;$("application").hidden=true;$("login").hidden=false;$("refresh").disabled=true;stopScanner();state.drafts.clear()}
 async function start(){try{const r=await api("/api/me");if(r.user)await enter(r.user);else showLogin()}catch(e){notify(e.message,true)}}
 async function enter(user){
-  if(new URLSearchParams(location.search).get("next")==="/"){location.replace("/");return}
   if(user.role==="counter"){location.replace("../counting/mobile");return}
+  if(user.role==="admin"&&new URLSearchParams(location.search).get("next")==="/"){location.replace("/");return}
   state.currentRequest++;state.user=user;state.activitiesStarted=true;state.selectedWave=null;state.drafts.clear();state.filters={};state.selectedAssign.clear();state.selectedDelete.clear();$("login").hidden=true;$("application").hidden=false;$("page").replaceChildren();$("refresh").disabled=false;
   document.body.classList.toggle("worker-mode",user.role==="worker");
   $("identity").replaceChildren(node("strong",{},user.username),node("small",{},roles[user.role]));
@@ -296,5 +296,11 @@ function stopScanner(){scanRun++;clearTimeout(scanTimer);if(stream){stream.getTr
 $("closeScanner").addEventListener("click",stopScanner);$("scanDialog").addEventListener("cancel",e=>{e.preventDefault();stopScanner()});
 $("loginForm").addEventListener("submit",async e=>{e.preventDefault();const f=e.currentTarget,button=f.querySelector("button");button.disabled=true;$("loginError").textContent="";try{const r=await api("/api/login",{method:"POST",body:{username:f.elements.username.value,code:f.elements.code.value}});f.elements.code.value="";await enter(r.user);notify(r.message)}catch(e){$("loginError").textContent=e.message}finally{button.disabled=false}});
 $("refresh").addEventListener("click",()=>load());
+$("logoutBtn")?.addEventListener("click",async()=>{
+  const button=$("logoutBtn");button.disabled=true;
+  try{await api("/api/logout",{method:"POST"});$("loginForm").reset();$("loginError").textContent="";showLogin()}
+  catch(e){notify(e.message,true)}
+  finally{button.disabled=false}
+});
 setInterval(()=>{if(state.user&&state.activitiesStarted&&!state.busy&&!document.hidden&&["dashboard","status","assign","picking"].includes(state.page)&&!["INPUT","SELECT","TEXTAREA"].includes(document.activeElement?.tagName)&&!$("scanDialog").open)load({quiet:true})},12000);
 window.addEventListener("pagehide",stopScanner);start();

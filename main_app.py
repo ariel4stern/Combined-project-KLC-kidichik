@@ -7,8 +7,8 @@ Run:  python main_app.py
 /counting/...    counting_project
 
 The databases, backups, reports and .env are in this folder.
-Phone entry signs in through KLC and returns to the two-button screen; opening KLC keeps the existing
-role routing (counter to counting, worker to the KLC mobile screen).
+Phone entry signs in through KLC and routes by role: counter to Counting, worker to the KLC mobile
+screen; admins return to the two-button screen.
 """
 import importlib.util
 import os
@@ -107,7 +107,7 @@ app.mount('/counting', counting.app)
 def main():
     if hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8', errors='replace')
-    host = os.getenv('HOST', '127.0.0.1')
+    host = os.getenv('HOST', '0.0.0.0')
     port = int(os.getenv('PORT', '8000'))
     shown_host = 'localhost' if host in ('0.0.0.0', '::') else host
 
