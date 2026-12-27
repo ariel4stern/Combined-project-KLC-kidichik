@@ -518,7 +518,7 @@ def export_excel():
     yellow_fill = PatternFill(fill_type='solid', fgColor='FFFF00')
     driver_fills = [
         PatternFill(fill_type='solid', fgColor=color)
-        for color in ('D9EAD3', 'CFE2F3', 'D9D9D9', 'EAD1DC', 'F4CCCC')
+        for color in ('D9EAD3', 'CFE2F3', 'EAD1DC', 'F4CCCC')
     ]
 
     def style_row(row_number, fill):
@@ -593,7 +593,8 @@ def export_excel():
         c.font, c.number_format = Font(bold=True, size=22), f'"{label}"0'
     ws.cell(row=row, column=headers.index('שם חנות') + 1).font = Font(bold=True, size=22)
     combined_total = sum(number(v) for v in dataframe['cartoons_count']) + sum(number(v) for v in dataframe['bags_count'])
-    c = ws.cell(row=row, column=note_col, value=combined_total)
+    bags_col = headers.index(columns['bags_count']) + 1
+    c = ws.cell(row=row, column=bags_col + 1, value=combined_total)
     c.font, c.number_format = Font(bold=True, size=22), '"סה"כ קרטונים ושקים: "0'
     style_row(row, yellow_fill)
     ws.row_dimensions[row].height = (ws.sheet_format.defaultRowHeight or 15) * 2
