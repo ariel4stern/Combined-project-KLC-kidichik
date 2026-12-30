@@ -213,10 +213,11 @@ def _validate_backup(payload: Any) -> List[Dict[str, Any]]:
                 or not isinstance(table.get('stores'), list):
             raise ValueError(f'נתוני הספירה בשורה {index} בקובץ הגיבוי אינם תקינים.')
         for store in table['stores']:
-            if not isinstance(store, dict) or any(
-                    isinstance(store.get(key), bool) or not isinstance(store.get(key), int)
-                    for key in ('store_number', 'cartoons_count', 'bags_count')) \
-                    or store['store_number'] <= 0 or store['cartoons_count'] < 0 or store['bags_count'] < 0:
+            if not isinstance(store, dict) or isinstance(store.get('store_number'), bool) \
+                    or not isinstance(store.get('store_number'), int) or store['store_number'] <= 0:
+                raise ValueError(f'נתוני החנות בשורה {index} בקובץ הגיבוי אינם תקינים.')
+            if any(value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0)
+                   for value in (store.get('cartoons_count'), store.get('bags_count'))):
                 raise ValueError(f'נתוני החנות בשורה {index} בקובץ הגיבוי אינם תקינים.')
             if store.get('note') is not None and not isinstance(store.get('note'), str):
                 raise ValueError(f'ההערה בשורה {index} בקובץ הגיבוי אינה תקינה.')

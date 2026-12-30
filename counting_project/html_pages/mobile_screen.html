@@ -10,13 +10,11 @@
 <header class="m-header">
     <h1>Counting - ספירת חנויות</h1>
     <div class="sub" id="todayLine"></div>
-    <button id="logoutBtn" type="button" class="secondary" style="margin-top: 6px; padding: 4px 12px; min-height: 0; font-size: .85rem;">חזרה למסך הכניסה</button>
 </header>
 
 <main class="m-main">
     <div class="hint-box">
-        בטבלה מלא לכל חנות את העמודות <b>קרטונים</b> ו<b>שקים</b> (מספר שלם, אפשר גם 0). עמודת ההערה אופציונלית.
-        אחרי שכל החנויות מולאו יופיע הכפתור <b>Confirm And Continue</b> בתחתית המסך.
+        0 בעמודות הקרטונים והשקים ו-None בעמודת ההערה הם סימוני הנחיה בלבד, ולא נתונים. יש להזין בפועל מספר קרטונים ומספר שקים לכל חנות; ההערה היא רשות.
     </div>
 
     <div id="message" class="message"></div>
@@ -37,7 +35,6 @@
     const container = document.getElementById('stores');
     const confirmWrap = document.getElementById('confirmWrap');
     const confirmBtn = document.getElementById('confirmBtn');
-
     /* one table: the first two columns are read only, the last three columns are the input cells */
     function render() {
         container.innerHTML = `<div class="table-wrap count-table-wrap"><table class="data count-table">
@@ -50,7 +47,7 @@
                 <td class="name">${escapeHtml(s.store_name)}</td>
                 <td><input type="text" inputmode="numeric" pattern="[0-9]*" class="cartoons" placeholder="0" autocomplete="off"></td>
                 <td><input type="text" inputmode="numeric" pattern="[0-9]*" class="bags" placeholder="0" autocomplete="off"></td>
-                <td><input type="text" class="note" placeholder="לא חובה" autocomplete="off"></td>
+                <td><input type="text" class="note" placeholder="None" autocomplete="off"></td>
             </tr>`).join('')}</tbody></table></div>`;
         container.querySelectorAll('input').forEach(i => i.addEventListener('input', refresh));
         refresh();
@@ -66,13 +63,14 @@
         }));
     }
 
-    /* the confirm button appears only when every store has both counts filled */
+    /* The confirm button appears only when every store has both counts filled. */
     function refresh() {
         const rows = collect();
         let complete = 0;
         rows.forEach(r => {
             const c = r.card.querySelector('.cartoons'), b = r.card.querySelector('.bags');
-            const cOk = isNonNegativeInt(r.cartoons_count), bOk = isNonNegativeInt(r.bags_count);
+            const cOk = isNonNegativeInt(r.cartoons_count);
+            const bOk = isNonNegativeInt(r.bags_count);
             c.classList.toggle('invalid', r.cartoons_count !== '' && !cOk);
             b.classList.toggle('invalid', r.bags_count !== '' && !bOk);
             const done = cOk && bOk;
@@ -81,7 +79,7 @@
         });
         const total = rows.length;
         document.getElementById('progressBar').style.width = total ? (complete * 100 / total) + '%' : '0';
-        document.getElementById('progressText').textContent = total ? `מולאו ${complete} מתוך ${total} חנויות` : '';
+        document.getElementById('progressText').textContent = total ? `${complete} מתוך ${total} חנויות מוכנות לאישור` : '';
         confirmWrap.hidden = !(total > 0 && complete === total);
     }
 
@@ -102,23 +100,14 @@
         const rows = collect();
         if (!confirm('לאשר את הספירה ולבצע חלוקה לנהגים?')) return;
         const payload = rows.map(r => ({
-            store_number: r.store_number, cartoons_count: r.cartoons_count,
-            bags_count: r.bags_count, note: r.note,
+            store_number: r.store_number,
+            cartoons_count: r.cartoons_count === '' ? null : r.cartoons_count,
+            bags_count: r.bags_count === '' ? null : r.bags_count,
+            note: r.note === '' ? null : r.note,
         }));
         const result = await withBusy(confirmBtn, () => api('/api/mobile/confirm', 'POST', {rows: payload}));
         showResult('message', result);
         window.scrollTo({top: 0, behavior: 'smooth'});
-    });
-
-    /* the counting phone screen is entered through the KLC login, so logging out returns there */
-    document.getElementById('logoutBtn').addEventListener('click', async () => {
-        try {
-            const response = await fetch('../klc/api/logout', {method: 'POST', headers: {'X-KLC-Request': '1'}});
-            if (!response.ok) throw new Error();
-            location.replace('../klc/mobile');
-        } catch (e) {
-            showMessage('message', 'error', 'היציאה מהמערכת נכשלה. נסה שוב.');
-        }
     });
 
     loadStores();

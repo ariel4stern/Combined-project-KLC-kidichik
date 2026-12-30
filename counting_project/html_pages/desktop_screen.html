@@ -46,9 +46,24 @@ const storeNumberOptions = (numbers, selected = '') => numbers.map(number =>
 const existingStoreOptions = (stores, selected = []) => {
     const selectedNumbers = new Set(selected.map(String));
     return stores.map(store =>
-        `<label class="multi-item"><input type="checkbox" class="lStore" value="${escapeHtml(store.stores_numbers)}" ${selectedNumbers.has(String(store.stores_numbers)) ? 'checked' : ''}>
-            <span>${escapeHtml(store.stores_numbers)} - ${escapeHtml(store.stores_names)}</span></label>`).join('');
+        `<div class="multi-item line-store-row"><label class="line-store-choice">
+            <input type="checkbox" class="lStore" value="${escapeHtml(store.stores_numbers)}" ${selectedNumbers.has(String(store.stores_numbers)) ? 'checked' : ''}>
+            <span>${escapeHtml(store.stores_numbers)} - ${escapeHtml(store.stores_names)}</span></label>
+            <button type="button" class="priority-toggle line-priority-toggle" data-priority="2"
+                aria-label="עדיפות 2 לחנות ${escapeHtml(store.stores_numbers)}" title="לחץ להחלפת העדיפות">2</button></div>`).join('');
 };
+
+const priorityToggleHtml = id => `<button type="button" id="${id}" class="priority-toggle" data-priority="2"
+    aria-label="עדיפות 2" title="לחץ להחלפת העדיפות">2</button>`;
+
+function bindPriorityToggle(button) {
+    button.onclick = () => {
+        const priority = button.dataset.priority === '2' ? '1' : '2';
+        button.dataset.priority = priority;
+        button.textContent = priority;
+        button.setAttribute('aria-label', `עדיפות ${priority}`);
+    };
+}
 
 async function loadStoreOptions(day = '') {
     const query = day ? '?day=' + encodeURIComponent(day) : '';
@@ -195,15 +210,19 @@ function flushNotice(host) {
     notice = null;
 }
 
-/* the single bookmark bar. level 1: back (to the main screen) + the menu buttons.
-   level 2: back (to the menu buttons) + the buttons of the chosen menu item.
-   The main bookmark 'Counting Maintenance' is on the main screen of the full project. */
+/* the single bookmark bar. level 0: the main bookmark. level 1: back + the menu buttons.
+   level 2: back (to the menu buttons) + the buttons of the chosen menu item */
 function renderCols() {
     const bar = $('col0');
     const backButton = hint => `<button class="bookmark back" id="backBtn">→ חזרה<small>${escapeHtml(hint)}</small></button>`;
     bar.className = 'bookmarks level-' + nav.level;
+    if (nav.level === 0) {
+        bar.innerHTML = `<button class="bookmark" id="mainBookmark">Counting Maintenance<small>תחזוקת ספירה</small></button>`;
+        $('mainBookmark').onclick = toggleMain;
+        return;
+    }
     if (nav.level === 1) {
-        bar.innerHTML = backButton('למסך הראשי') + MENU.map(m =>
+        bar.innerHTML = backButton('ל-Counting Maintenance') + MENU.map(m =>
             `<button class="bookmark ${nav.l1 === m ? 'active' : ''}" data-id="${m.id}">${escapeHtml(m.label)}</button>`).join('');
         bar.querySelectorAll('button[data-id]').forEach(b => b.onclick = () => selectL1(MENU.find(m => m.id === b.dataset.id)));
     } else {
@@ -215,10 +234,17 @@ function renderCols() {
     $('backBtn').onclick = goBack;
 }
 
+function showWelcome() {
+    $('content').innerHTML = `<div class="welcome"><h1>ברוכים הבאים</h1>
+        <p>זהו לוח הניהול של חלוקת הסחורה. לחץ על הסימניה <b>Counting Maintenance</b> בצד ימין כדי להתחיל. הפעולות יפתחו באותו סרגל, והמסך הראשי יישאר גדול ונוח.</p></div>`;
+}
+
 const chooseActionPanel = () => panel('<h3>בחר פעולה</h3><p>בחר אחת מהפעולות בסרגל הסימניות בצד ימין. לחיצה על חזרה מחזירה לסרגל הקודם.</p>');
 
 /* opens the menu buttons inside the same bar */
-function openMenu() {
+async function toggleMain() {
+    if (!(await confirmLeave())) return;
+    stopPolling();
     nav.level = 1;
     nav.l1 = nav.l2 = null;
     renderCols();
@@ -237,8 +263,10 @@ async function goBack() {
         renderCols();
         $('content').innerHTML = chooseActionPanel();
     } else {
-        location.assign('/');
-        return;
+        nav.level = 0;
+        nav.l1 = null;
+        renderCols();
+        showWelcome();
     }
     flushNotice($('content'));
 }
@@ -531,7 +559,7 @@ function viewExcel(host) {
             const r = await api('/api/admin/export-excel', 'POST', {});
             if (r.ok) {
                 const a = document.createElement('a');
-                a.href = 'api/admin/download/' + encodeURIComponent(r.file);
+                a.href = apiUrl('/api/admin/download/' + encodeURIComponent(r.file));
                 a.download = r.file;
                 document.body.appendChild(a);
                 a.click();
@@ -544,7 +572,7 @@ function viewExcel(host) {
 
 async function viewUpdateCount(host) {
     host.innerHTML = panel(`<h3>עדכון כמות חנות</h3>
-        ${hintBox('בחר חנות מהספירה של היום ומלא את הכמות החדשה של קרטונים ו/או שקים (או הערה). אחרי העדכון טבלאות הבסיס מתרעננות, ואז אפשר ללחוץ על "חלוקה סחורה לנהגים מחדש".')}
+        ${hintBox('בחר חנות מהספירה של היום ומלא את הכמות החדשה של קרטונים ו/או שקים (או הערה). ערכי ברירת המחדל באפור הם לתצוגה בלבד; שדה שלא מולא נשלח כ-None ולא מקבל אוטומטית את הערך המוצג. אחרי העדכון טבלאות הבסיס מתרעננות, ואז אפשר ללחוץ על "חלוקה סחורה לנהגים מחדש".')}
         ${msgBox()}<div id="ucBody"><span class="spinner"></span> טוען...</div>`);
     const r = await api('/api/admin/counting');
     if (!r.ok || !r.rows.length) {
@@ -555,12 +583,26 @@ async function viewUpdateCount(host) {
     $('ucBody').innerHTML = `
         <div class="form-grid">
             <div class="field"><label>חנות</label><select id="ucStore"><option value="">בחר חנות...</option>
-                ${r.rows.map(s => `<option value="${s.store_number}">${s.store_number} - ${escapeHtml(s.store_name)} (קרטונים ${s.cartoons_count}, שקים ${s.bags_count})</option>`).join('')}</select></div>
+                ${r.rows.map(s => `<option value="${s.store_number}"
+                    data-default-cartoons="${escapeHtml(s.default_cartoons_count ?? '')}"
+                    data-default-bags="${escapeHtml(s.default_bags_count ?? '')}"
+                    data-default-note="${escapeHtml(s.default_note ?? '')}">${s.store_number} - ${escapeHtml(s.store_name)} (קרטונים ${s.cartoons_count}, שקים ${s.bags_count})</option>`).join('')}</select></div>
             <div class="field"><label>כמות קרטונים חדשה</label><input id="ucC" inputmode="numeric" placeholder="מספר שלם"></div>
             <div class="field"><label>כמות שקים חדשה</label><input id="ucB" inputmode="numeric" placeholder="מספר שלם"></div>
             <div class="field"><label>הערה</label><input id="ucN" placeholder="לא חובה"></div>
         </div>
         <div class="row-buttons"><button id="ucBtn">אשר עדכון</button></div>`;
+    const defaultPlaceholder = value => value === '' ? 'אין נתון' : value;
+    const updatePlaceholders = () => {
+        const option = $('ucStore').selectedOptions[0];
+        $('ucC').placeholder = option.value ? defaultPlaceholder(option.dataset.defaultCartoons) : 'מספר שלם';
+        $('ucB').placeholder = option.value ? defaultPlaceholder(option.dataset.defaultBags) : 'מספר שלם';
+        $('ucN').placeholder = option.value ? defaultPlaceholder(option.dataset.defaultNote) : 'לא חובה';
+    };
+    $('ucStore').onchange = () => {
+        ['ucC', 'ucB', 'ucN'].forEach(id => { $(id).value = ''; });
+        updatePlaceholders();
+    };
     bindValidation($('ucBody'), $('ucBtn'), () => {
         const c = val('ucC'), b = val('ucB'), n = val('ucN');
         return val('ucStore') !== '' && (c || b || n) && (c === '' || isInt(c)) && (b === '' || isInt(b));
@@ -892,9 +934,11 @@ function wizardStore(host) {
                 <div class="form-grid">
                     <div class="field"><label>יום</label><select id="dDay"><option value="">בחר יום...</option>${dayOptions()}</select></div>
                     <div class="field"><label>מספר חנות</label><input id="dNum" inputmode="numeric" value="${wz.ctx.store_number}"></div>
+                    <div class="field"><label>עדיפות (2 רגילה, 1 גבוהה)</label>${priorityToggleHtml('dPriority')}</div>
                 </div>
                 ${wizardActions('<button id="dNext" class="wizard-next">אשר סופית והמשך לצעד הבא</button>',
                     '<button id="dMore" class="wizard-stay">אשר סופית והכנס חנות לעוד יום</button>')}`;
+            bindPriorityToggle($('dPriority'));
             const validationError = () => {
                 if (!val('dDay')) return 'יש לבחור יום חלוקה.';
                 if (!isInt(val('dNum'))) return 'יש להזין מספר חנות תקין.';
@@ -902,7 +946,8 @@ function wizardStore(host) {
             };
             const complete = () => validationError() === '';
             const submit = async () => {
-                const r = await api('/api/admin/db/delivery-day', 'POST', {day: val('dDay'), store_number: val('dNum')});
+                const r = await api('/api/admin/db/delivery-day', 'POST', {
+                    day: val('dDay'), store_number: val('dNum'), priority_number: $('dPriority').dataset.priority});
                 if (r.ok) wz.track(r);
                 return r;
             };
@@ -912,6 +957,9 @@ function wizardStore(host) {
                 if (r.ok) {
                     $('dDay').value = '';
                     $('dNum').value = wz.ctx.store_number;
+                    $('dPriority').dataset.priority = '2';
+                    $('dPriority').textContent = '2';
+                    $('dPriority').setAttribute('aria-label', 'עדיפות 2');
                 }
             });
             wz.forward(body, $('dNext'), complete, async () => {
@@ -976,13 +1024,14 @@ function wizardLine(host) {
             const storeOptions = await loadStoreOptions();
             if (body !== $('wzBody')) return;
             const selectedStores = Array.isArray(wz.ctx.stores) ? wz.ctx.stores : [];
-            body.innerHTML = `${hintBox('בחר יום ואת החנויות החדשות של הקו. סמן את תיבת הסימון ליד כל חנות; אפשר לבחור כמה חנויות. הקו הקיים נשמר כדי שאפשר יהיה לבטל. ' + FORWARD_HINT)}
+            body.innerHTML = `${hintBox('בחר יום ואת החנויות החדשות של הקו. סמן את תיבת הסימון ליד כל חנות; אפשר לבחור כמה חנויות. עדיפות ברירת המחדל היא 2; לחץ על המספר כדי להחליף ל-1 או בחזרה. הקו הקיים נשמר כדי שאפשר יהיה לבטל. ' + FORWARD_HINT)}
                 <div class="form-grid">
                     <div class="field"><label>יום</label><select id="lDay"><option value="">בחר יום...</option>${dayOptions(wz.ctx.day || '')}</select></div>
                     <div class="field"><label>מספרי חנויות ושמות</label><div id="lStores" class="multi-list">${existingStoreOptions(storeOptions.stores || [], selectedStores)}</div></div>
                 </div>
                 ${wizardActions('<button id="lNext" class="wizard-next">אשר והמשך</button>')}`;
             if (!storeOptions.ok) wz.msg(storeOptions);
+            $('lStores').querySelectorAll('.line-priority-toggle').forEach(bindPriorityToggle);
             const validationError = () => {
                 if (!val('lDay')) return 'יש לבחור יום חלוקה.';
                 if (!storeOptions.ok) return storeOptions.message || 'לא ניתן לטעון את רשימת החנויות.';
@@ -991,8 +1040,12 @@ function wizardLine(host) {
                 return '';
             };
             wz.forward(body, $('lNext'), () => validationError() === '', async () => {
-                const stores = [...$('lStores').querySelectorAll('input:checked')].map(input => input.value);
-                const r = await api('/api/admin/line/step1', 'POST', {day: val('lDay'), stores_numbers: stores});
+                const selected = [...$('lStores').querySelectorAll('input:checked')];
+                const stores = selected.map(input => input.value);
+                const priorities = selected.map(input => input.closest('.line-store-row')
+                    .querySelector('.line-priority-toggle').dataset.priority);
+                const r = await api('/api/admin/line/step1', 'POST', {
+                    day: val('lDay'), stores_numbers: stores, distribution_priorities: priorities});
                 if (!r.ok) return wz.msg(r);
                 wz.track(r);
                 wz.ctx.day = val('lDay');
@@ -1560,7 +1613,8 @@ document.addEventListener('visibilitychange', () => {
     updateClock();
     setInterval(updateClock, 1000);
     await loadState();
-    openMenu();
+    renderCols();
+    showWelcome();
 })();
 </script>
 </body>

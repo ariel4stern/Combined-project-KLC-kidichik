@@ -40,6 +40,12 @@ const VALUE_LABELS = {
     thursday: 'חמישי', friday: 'שישי', saturday: 'שבת',
 };
 
+const API_PREFIX = location.pathname.startsWith('/counting/') ? '/counting' : '';
+
+function apiUrl(url) {
+    return API_PREFIX && url.startsWith('/api/') ? API_PREFIX + url : url;
+}
+
 function escapeHtml(value) {
     return String(value).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 }
@@ -62,8 +68,7 @@ async function api(url, method = 'GET', body = null) {
             options.headers['Content-Type'] = 'application/json';
             options.body = JSON.stringify(body);
         }
-        /* relative address: the app is served under /counting/ */
-        const response = await fetch(url.replace(/^\//, ''), options);
+        const response = await fetch(apiUrl(url), options);
         const text = await response.text();
         let data;
         try {

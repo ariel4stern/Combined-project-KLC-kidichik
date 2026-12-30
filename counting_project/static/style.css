@@ -167,6 +167,11 @@ table.data td select, table.data td input { padding: 6px 8px; }
 .multi-item:hover { background: var(--light-2); }
 .multi-item { margin: 0; }
 .multi-item input { width: 22px; height: 22px; }
+.line-store-row { cursor: default; }
+.line-store-choice { display: flex; align-items: center; gap: 12px; flex: 1; margin: 0; cursor: pointer; font-weight: 500; }
+.line-store-choice input { width: 22px; height: 22px; }
+.priority-toggle { min-width: 44px; padding: 6px 12px; border-radius: 22px; background: var(--navy); color: var(--white); font-weight: 700; }
+.priority-toggle[data-priority="1"] { background: var(--ok); border-color: var(--ok); }
 
 .generic-multi-select { border: 1px solid var(--line, #ccd5df); border-radius: var(--radius); background: var(--white); padding: 10px; }
 .generic-store-search { width: 100%; margin-bottom: 8px; }

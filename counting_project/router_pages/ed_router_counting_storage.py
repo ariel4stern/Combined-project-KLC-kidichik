@@ -70,8 +70,8 @@ class RangeCounting(BaseModel):
 
 class StoreCounting(BaseModel):
     store_number: int = Field(gt=0)
-    cartoons_count: int = Field(ge=0)
-    bags_count: int = Field(ge=0)
+    cartoons_count: Optional[int] = Field(None, ge=0)
+    bags_count: Optional[int] = Field(None, ge=0)
     note : Optional[str] = Field(None)
 
 class CountingStorage(BaseModel):
@@ -191,8 +191,8 @@ def cartoons_bags_calc(counting_storage_l:List,fun_date:DateCountingNum,mode:str
     c_l = [];    b_l = [];    d_l = []
     if day is not None:
         print(1)
-        c = sum([d['cartoons_count'] for d in tables[0]])
-        b = sum([d['bags_count'] for d in tables[0]])
+        c = sum((d.get('cartoons_count') or 0) for d in tables[0])
+        b = sum((d.get('bags_count') or 0) for d in tables[0])
 
         df = pd.DataFrame({
             "date": [f"{counting_storage_l[0]['day']}.{counting_storage_l[0]['month']}.{counting_storage_l[0]["year"]}"],
@@ -209,8 +209,8 @@ def cartoons_bags_calc(counting_storage_l:List,fun_date:DateCountingNum,mode:str
 
         print(2)
         for i in range(len(tables)):
-            c = sum([d['cartoons_count'] for d in tables[i]])
-            b = sum([d['bags_count'] for d in tables[i]])
+            c = sum((d.get('cartoons_count') or 0) for d in tables[i])
+            b = sum((d.get('bags_count') or 0) for d in tables[i])
             d = f"{counting_storage_l[i]["year"]}.{counting_storage_l[i]["month"]}.{counting_storage_l[i]['day']}"
             c_l.append(c);            b_l.append(b);            d_l.append(d)
         c_l.append(sum(c_l));        b_l.append(sum(b_l));        d_l.append(f"סך הכל {counting_storage_l[0]["year"]}.{counting_storage_l[0]["month"]}")
@@ -227,8 +227,8 @@ def cartoons_bags_calc(counting_storage_l:List,fun_date:DateCountingNum,mode:str
     elif day is None and month is None:
         print(3)
         for i in range(len(tables)):
-            c = sum([d['cartoons_count'] for d in tables[i]])
-            b = sum([d['bags_count'] for d in tables[i]])
+            c = sum((d.get('cartoons_count') or 0) for d in tables[i])
+            b = sum((d.get('bags_count') or 0) for d in tables[i])
             d = f"{counting_storage_l[i]["year"]}.{counting_storage_l[i]["month"]}"
             c_l.append(c);            b_l.append(b);            d_l.append(d)
         c_l.append(sum(c_l));        b_l.append(sum(b_l));        d_l.append(f'סך הכל {counting_storage_l[0]["year"]}')
@@ -295,6 +295,7 @@ def insert_row_from_dal_counting_table():
     print(f"counting table: {data}")
     if data.empty:
         raise HTTPException(status_code=404, detail="Today Counting table Not Found")
+    data = data.astype(object).where(data.notna(), None)
     data = {"stores": data.to_dict(orient='records')}
     to_insert = CountingStorage(**data)
     return insert_new_counting_row(to_insert)
